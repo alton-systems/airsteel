@@ -1,0 +1,53 @@
+# The protocol of `airsteel-engine serve`
+
+What ae's package will speak to the engine. Messages are JSON objects,
+one to a line, in UTF-8: requests on the engine's stdin, replies on its
+stdout. stderr is for people, and may say anything.
+
+Every message has `"v"`, the protocol's version, now 1. A request with
+another version, or none, is refused with an `error`. A version changes
+when a program written for the old one would break.
+
+## Requests
+
+```json
+{"v":1,"type":"load","score":{"tempo":120,"steps_per_bar":4,"track":[{"instrument":"kick","steps":"x..."},{"instrument":"synth","notes":"36:2 48:2"}]}}
+{"v":1,"type":"play"}
+{"v":1,"type":"tempo","bpm":132.5}
+{"v":1,"type":"stop"}
+```
+
+| Type | What it does |
+|---|---|
+| `load` | Takes a score: the same fields as in [`score.md`](score.md), with `track` a list. While playing, it comes in at the next bar; if another was still waiting, it takes its place. While stopped, it is what `play` starts. Loading doesn't start playing. |
+| `play` | Starts at bar 1. Does nothing if already playing. |
+| `stop` | Fades out in 10 ms. |
+| `tempo` | Changes the tempo from the next step on, until another score is loaded. |
+
+`play`, `stop` and `tempo` before any `load` are errors. A field that
+isn't known is an error. A line has at most 4 MiB.
+
+There is no reply to a request that worked.
+
+## Replies
+
+```json
+{"v":1,"type":"ready","sample_rate":48000,"buffer":256}
+{"v":1,"type":"bar","bar":1}
+{"v":1,"type":"error","message":"no score loaded yet"}
+{"v":1,"type":"xrun","count":1}
+```
+
+| Type | When |
+|---|---|
+| `ready` | Once, first: the device is open. With its sample rate, and how many frames it asks for at a time. |
+| `bar` | A bar started, counting from 1 at each `play`. It is sent when the bar is computed, a little before it is heard: the device's latency. |
+| `error` | A request was refused, or the device had a problem. A refused request changes nothing: what was playing plays on. |
+| `xrun` | The device ran out of sound, `count` times since the last one. There was a gap, and the engine goes on. |
+
+`message` is for people to read; don't take it apart.
+
+## The end
+
+When its stdin closes, the engine fades out and exits with 0. If the
+device can't be opened, or is lost, it sends an `error` and exits with 1.

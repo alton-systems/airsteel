@@ -1,0 +1,125 @@
+# The score
+
+A score is a TOML file: a tempo, a bar, and tracks that each repeat a
+pattern. It is made to be read, and to change little when the music
+changes little. The protocol's `load` takes the same thing as JSON
+([`protocol.md`](protocol.md)).
+
+## A full example
+
+```toml
+tempo = 104          # beats per minute
+steps_per_bar = 16
+beats_per_bar = 4    # may be left out
+
+[[track]]
+name = "kick"
+instrument = "kick"
+gain = 0.8
+steps = "x . . . x . . . x . . . x . x ."
+
+[[track]]
+name = "hat"
+instrument = "hat"
+gain = 0.4
+pan = 0.3
+steps = ". . x . . . x . . . x . . . x ."
+
+[[track]]
+name = "bass"
+instrument = "synth"
+wave = "saw"
+attack = 0.004
+decay = 0.12
+sustain = 0.45
+release = 0.06
+gain = 0.35
+# Two bars, each on its line.
+notes = """
+33:3 33 .:2 45:2 33:2 .:2 40:2 43:2
+29:3 29 .:2 41:2 31:2 .:2 43:2 38:2
+"""
+
+[[track]]
+name = "chords"
+instrument = "synth"
+wave = "sine"
+attack = 0.08
+release = 0.5
+gain = 0.12
+notes = "57+60+64:8 55+59+62:8"
+```
+
+A track with a recording:
+
+```toml
+[[track]]
+instrument = "sample"
+file = "clap.wav"
+steps = ". . . . x . . . . . . . x . . ."
+```
+
+## The bar
+
+| Field | Meaning | Values |
+|---|---|---|
+| `tempo` | beats per minute, kept to a thousandth | 20 to 400 |
+| `steps_per_bar` | how finely a bar is cut | 1 to 64 |
+| `beats_per_bar` | how many beats those steps span | 1 to 16; 4 if left out |
+
+A step lasts `60 / tempo * beats_per_bar / steps_per_bar` seconds. With
+16 steps and 4 beats a step is a sixteenth note.
+
+## Tracks
+
+Up to 64, each a `[[track]]`:
+
+| Field | Meaning | Values |
+|---|---|---|
+| `name` | for you, and for error messages | any text; optional |
+| `instrument` | what plays | `synth`, `kick`, `snare`, `hat`, `sample` |
+| `gain` | how loud | 0 to 2; 0.5 if left out |
+| `pan` | from left to right | -1 to 1; 0 if left out |
+| `steps` | the pattern of a drum or a sample | below |
+| `notes` | the pattern of a synth | below |
+
+A pattern lasts a whole number of bars, up to 64, and then repeats.
+Tracks may have patterns of different lengths. Spaces and new lines only
+separate.
+
+**`steps`**: `x` is a hit and `.` a rest, one step each.
+
+**`notes`**: words, one after the other. Each takes its length in steps,
+and the next starts where it ends.
+
+| Word | Meaning |
+|---|---|
+| `36` | MIDI note 36 (0 to 127; 60 is middle C, 69 is A at 440 Hz), for one step |
+| `36:4` | the same, for four steps |
+| `60+64+67:4` | a chord, up to 8 notes |
+| `.` and `.:4` | a rest, of one step and of four |
+
+**A synth** also takes `wave` (`sine`, `saw` or `square`; `saw` if left
+out) and an envelope: `attack`, `decay` and `release` in seconds (0 to
+10), and `sustain`, a level from 0 to 1. Left out, they are 0.005, 0.1,
+0.1 and 0.7. An attack or a release under a millisecond lasts one, since
+a shorter one clicks. The release starts when the note's steps are over.
+
+**A sample** takes `file`, a WAV in mono or stereo, up to 64 MiB. The
+path starts at the score's folder (in `serve`, at the folder the engine
+was started in). It is read when the score is loaded, and plays to its
+end.
+
+A field that isn't known, or doesn't apply to the instrument, is an
+error, not ignored.
+
+## While it plays
+
+- A new score comes in at the next bar. What already sounds finishes; the
+  new score decides what starts.
+- Bars are counted from the start of play, and a swap doesn't restart
+  them: a pattern of two bars stays in its place through it.
+- 64 notes sound at once, at most. One more takes the place of the
+  oldest, starting with those already released.
+- The sum of all tracks is cut at full scale. If it distorts, lower the
+  gains.
