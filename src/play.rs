@@ -33,13 +33,7 @@ pub fn play(path: &Path, buffer: Option<u32>) -> Result<(), String> {
     let program = Program::new(&score, &mut bank)?;
     controller.load(program).map_err(|e| e.to_string())?;
     controller.play().map_err(|e| e.to_string())?;
-    eprintln!(
-        "playing {} at {} Hz, {} frames a buffer, {} real-time priority; Ctrl+C stops",
-        path.display(),
-        output.sample_rate,
-        output.buffer,
-        if output.realtime { "with" } else { "without" }
-    );
+    eprintln!("playing {} at {output}; Ctrl+C stops", path.display());
 
     let mut xruns = 0;
     while !quit.load(Ordering::Relaxed) {

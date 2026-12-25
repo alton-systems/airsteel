@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! What the documentation shows is what the engine takes.
 
+use airsteel_engine::pipewire::Asked;
 use airsteel_engine::protocol::{Reply, Request};
 use airsteel_engine::score::Score;
 
@@ -43,6 +44,11 @@ fn the_messages_in_the_docs_are_good() {
             sample_rate: 48_000,
             buffer: 256,
             realtime: true,
+            device_rate: Some(48_000),
+            pipewire: Some(Asked {
+                latency: Some("256/48000".into()),
+                quantum: None,
+            }),
         },
         Reply::Bar { bar: 1 },
         Reply::Error {

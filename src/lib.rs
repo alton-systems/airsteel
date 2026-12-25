@@ -8,6 +8,7 @@ pub mod clock;
 pub mod device;
 pub mod engine;
 pub mod link;
+pub mod pipewire;
 pub mod play;
 pub mod program;
 pub mod protocol;

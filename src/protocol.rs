@@ -7,6 +7,7 @@ use std::io::{BufRead, Read};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::pipewire::Asked;
 use crate::score::{Score, Tempo};
 
 pub const VERSION: u64 = 1;
@@ -27,6 +28,8 @@ pub enum Reply {
         sample_rate: u32,
         buffer: u32,
         realtime: bool,
+        device_rate: Option<u32>,
+        pipewire: Option<Asked>,
     },
     Bar {
         bar: u64,

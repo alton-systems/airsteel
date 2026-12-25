@@ -10,6 +10,7 @@ use cpal::{BufferSize, ErrorKind, OutputCallbackInfo, SampleFormat, SupportedBuf
 use rtrb::{Consumer, RingBuffer};
 
 use crate::link::{Controller, link};
+use crate::pipewire::{self, Asked};
 use crate::realtime::AudioThread;
 
 /// Frames per callback, when the device lets us choose. Enough for a score
@@ -23,6 +24,11 @@ pub struct Output {
     pub buffer: u32,
     /// Whether the audio thread has real-time priority.
     pub realtime: bool,
+    /// The rate of the sound card itself, if known. When it isn't
+    /// `sample_rate`, something on the way resamples.
+    pub device_rate: Option<u32>,
+    /// What was asked of PipeWire, if the sound goes through it.
+    pub pipewire: Option<Asked>,
     meters: Arc<Meters>,
     faults: Consumer<ErrorKind>,
     pulse: Pulse,
@@ -135,11 +141,40 @@ pub fn open(buffer: Option<u32>) -> Result<(Output, Controller), String> {
         sample_rate,
         buffer,
         realtime,
+        device_rate: pipewire::card_rate(),
+        pipewire: pipewire::asked(),
         meters,
         faults,
         pulse: Pulse::new(Instant::now()),
     };
     Ok((output, controller))
+}
+
+impl std::fmt::Display for Output {
+    /// For the person at the terminal: how the device was opened.
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} Hz (", self.sample_rate)?;
+        match self.device_rate {
+            Some(rate) if rate == self.sample_rate => write!(f, "the card's rate too")?,
+            Some(rate) => write!(f, "the card runs at {rate} Hz")?,
+            None => write!(f, "the card's rate is unknown")?,
+        }
+        write!(
+            f,
+            "), {} frames a buffer, {} real-time priority, ",
+            self.buffer,
+            if self.realtime { "with" } else { "without" }
+        )?;
+        let Some(asked) = &self.pipewire else {
+            return write!(f, "not through PipeWire");
+        };
+        write!(f, "asked PipeWire for ")?;
+        match (&asked.quantum, &asked.latency) {
+            (Some(quantum), _) => write!(f, "a quantum of {quantum}, for every program"),
+            (None, Some(latency)) => write!(f, "a latency of {latency}"),
+            (None, None) => write!(f, "nothing"),
+        }
+    }
 }
 
 /// How long without a callback means that the device has stopped.

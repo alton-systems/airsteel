@@ -81,6 +81,8 @@ pub fn serve(buffer: Option<u32>) -> Result<(), String> {
         sample_rate: output.sample_rate,
         buffer: output.buffer,
         realtime: output.realtime,
+        device_rate: output.device_rate,
+        pipewire: output.pipewire.clone(),
     })?;
 
     let lines = read_stdin();
@@ -113,6 +115,8 @@ pub fn serve(buffer: Option<u32>) -> Result<(), String> {
         if ended {
             let _ = session.controller.stop();
             std::thread::sleep(fade_out(&output));
+            let (latency, worst) = output.latency_ms();
+            eprintln!("latency {latency:.1} ms (worst {worst:.1} ms)");
             return Ok(());
         }
     }

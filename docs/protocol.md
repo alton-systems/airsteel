@@ -33,7 +33,7 @@ There is no reply to a request that worked.
 ## Replies
 
 ```json
-{"v":1,"type":"ready","sample_rate":48000,"buffer":256,"realtime":true}
+{"v":1,"type":"ready","sample_rate":48000,"buffer":256,"realtime":true,"device_rate":48000,"pipewire":{"latency":"256/48000","quantum":null}}
 {"v":1,"type":"bar","bar":1}
 {"v":1,"type":"error","message":"no score loaded yet"}
 {"v":1,"type":"xrun","count":1}
@@ -41,7 +41,7 @@ There is no reply to a request that worked.
 
 | Type | When |
 |---|---|
-| `ready` | Once, first: the device is open. With its sample rate, and how many frames it asks for at a time (`buffer`), and whether the system gave the audio thread real-time priority (`realtime`). Without it the engine works the same, but a busy machine can make it late. |
+| `ready` | Once, first: the device is open. With its sample rate, and how many frames it asks for at a time (`buffer`), and whether the system gave the audio thread real-time priority (`realtime`). Without it the engine works the same, but a busy machine can make it late. `device_rate` is the sound card's own rate, or `null` if it isn't known: when it isn't `sample_rate`, something on the way resamples. `pipewire` is what was asked of PipeWire, in frames over frames a second: a `latency`, which is a wish, or a `quantum`, which holds for every program (`--force-quantum`). It is `null` if the sound doesn't go through it. |
 | `bar` | A bar started, counting from 1 at each `play`. It is sent when the bar is computed, a little before it is heard: the device's latency. |
 | `error` | A request was refused, or the device had a problem, such as no longer asking for sound. A refused request changes nothing: what was playing plays on. |
 | `xrun` | The device ran out of sound, `count` times since the last one. There was a gap, and the engine goes on. |
