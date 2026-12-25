@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: MPL-2.0
+//! `airsteel-engine play`: plays a file, and again whenever it changes.
+
+use std::ffi::OsString;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use inotify::{Inotify, WatchMask};
+
+use crate::device;
+use crate::program::Program;
+use crate::sample::SampleBank;
+use crate::score::{MAX_SCORE_BYTES, Score};
+use crate::serve::fade_out;
+
+pub fn play(path: &Path, buffer: Option<u32>) -> Result<(), String> {
+    // Everything that can be wrong with the score is told before the
+    // device opens.
+    let mut text = read_score(path)?;
+    let score = Score::from_toml(&text)?;
+    let mut watcher = Watcher::new(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let quit = Arc::new(AtomicBool::new(false));
+    for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+        signal_hook::flag::register(signal, quit.clone()).map_err(|e| e.to_string())?;
+    }
+
+    let (mut output, mut controller) = device::open(buffer)?;
+    let mut bank = SampleBank::new(output.sample_rate, folder_of(path));
+    let program = Program::new(&score, &mut bank)?;
+    controller.load(program).map_err(|e| e.to_string())?;
+    controller.play().map_err(|e| e.to_string())?;
+    eprintln!(
+        "playing {} at {} Hz, {} frames a buffer; Ctrl+C stops",
+        path.display(),
+        output.sample_rate,
+        output.buffer
+    );
+
+    let mut xruns = 0;
+    while !quit.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(10));
+        if watcher.changed() {
+            let reloaded = read_score(path).and_then(|new| {
+                if new == text {
+                    return Ok(false);
+                }
+                text = new;
+                let program = Program::new(&Score::from_toml(&text)?, &mut bank)?;
+                controller.load(program).map_err(|e| e.to_string())?;
+                Ok(true)
+            });
+            match reloaded {
+                Ok(true) => eprintln!("reloaded: it plays from the next bar"),
+                Ok(false) => {}
+                Err(e) => eprintln!("not reloaded, the old score plays on: {e}"),
+            }
+        }
+        while controller.next_bar().is_some() {}
+        if controller.free_retired() > 0 {
+            bank.free_unused();
+        }
+        let new = output.take_xruns();
+        if new > 0 {
+            xruns += new;
+            eprintln!("xrun: the sound was late ({xruns} so far)");
+        }
+        while let Some(fault) = output.next_fault() {
+            if fault.fatal {
+                return Err(fault.message);
+            }
+            eprintln!("{}", fault.message);
+        }
+    }
+    let _ = controller.stop();
+    std::thread::sleep(fade_out(&output));
+    let (latency, worst) = output.latency_ms();
+    eprintln!("latency {latency:.1} ms (worst {worst:.1} ms), {xruns} xruns");
+    Ok(())
+}
+
+pub fn read_score(path: &Path) -> Result<String, String> {
+    let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let meta = std::fs::metadata(path).map_err(|e| failed(&e))?;
+    if !meta.is_file() {
+        return Err(failed(&"not a file"));
+    }
+    if meta.len() > MAX_SCORE_BYTES as u64 {
+        return Err(failed(&format!("over {MAX_SCORE_BYTES} bytes")));
+    }
+    std::fs::read_to_string(path).map_err(|e| failed(&e))
+}
+
+/// Where the samples a score names are.
+pub fn folder_of(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(parent) if parent != Path::new("") => parent.to_owned(),
+        _ => PathBuf::from("."),
+    }
+}
+
+/// Tells when a file was written. It watches the folder, not the file:
+/// many editors save by putting a new file in the old one's place.
+struct Watcher {
+    inotify: Inotify,
+    name: OsString,
+}
+
+impl Watcher {
+    fn new(path: &Path) -> std::io::Result<Self> {
+        let name = path
+            .file_name()
+            .ok_or_else(|| std::io::Error::from(ErrorKind::IsADirectory))?
+            .to_owned();
+        let inotify = Inotify::init()?;
+        inotify.watches().add(
+            folder_of(path),
+            WatchMask::CLOSE_WRITE | WatchMask::MOVED_TO,
+        )?;
+        Ok(Self { inotify, name })
+    }
+
+    /// Whether it was written since the last call. Never waits.
+    fn changed(&mut self) -> bool {
+        let mut buffer = [0; 4096];
+        let mut changed = false;
+        while let Ok(events) = self.inotify.read_events(&mut buffer) {
+            let mut any = false;
+            for event in events {
+                any = true;
+                changed |= event.name == Some(&self.name);
+            }
+            if !any {
+                break;
+            }
+        }
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_save_is_seen_in_place_or_by_rename() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-watcher");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("score.toml");
+        std::fs::write(&path, "a").unwrap();
+        let mut watcher = Watcher::new(&path).unwrap();
+        assert!(!watcher.changed());
+        std::fs::write(&path, "b").unwrap();
+        assert!(watcher.changed());
+        std::fs::write(folder.join("other"), "c").unwrap();
+        assert!(!watcher.changed());
+        std::fs::rename(folder.join("other"), &path).unwrap();
+        assert!(watcher.changed());
+        assert!(!watcher.changed());
+    }
+}

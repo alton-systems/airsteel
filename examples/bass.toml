@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: MPL-2.0
+# A bass line in A minor, with drums and soft chords over it.
+tempo = 104
+steps_per_bar = 16
+
+[[track]]
+name = "bass"
+instrument = "synth"
+wave = "saw"
+attack = 0.004
+decay = 0.12
+sustain = 0.45
+release = 0.06
+gain = 0.35
+notes = """
+33:3 33:1 .:2 45:2 33:2 .:2 40:2 43:2
+29:3 29:1 .:2 41:2 31:2 .:2 43:2 38:2
+"""
+
+[[track]]
+name = "chords"
+instrument = "synth"
+wave = "sine"
+attack = 0.08
+decay = 0.4
+sustain = 0.6
+release = 0.5
+gain = 0.12
+pan = -0.3
+notes = """
+57+60+64:16
+57+60+65:8 59+62+67:8
+"""
+
+[[track]]
+name = "kick"
+instrument = "kick"
+gain = 0.8
+steps = "x . . . . . . x x . . . . . . ."
+
+[[track]]
+name = "snare"
+instrument = "snare"
+gain = 0.55
+steps = ". . . . x . . . . . . . x . . ."
+
+[[track]]
+name = "hat"
+instrument = "hat"
+gain = 0.35
+pan = 0.35
+steps = ". . x . . . x . . . x . . . x ."

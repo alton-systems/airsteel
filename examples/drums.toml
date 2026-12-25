@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MPL-2.0
+# A drum beat. Play it, change an `x`, save: the change comes in at the
+# next bar.
+tempo = 112
+steps_per_bar = 16
+
+[[track]]
+name = "kick"
+instrument = "kick"
+gain = 0.9
+steps = "x . . . . . x . . . x . . . . ."
+
+[[track]]
+name = "snare"
+instrument = "snare"
+gain = 0.7
+# Two bars: the second ends in a small fill.
+steps = """
+. . . . x . . . . . . . x . . .
+. . . . x . . . . . . . x . . x
+"""
+
+[[track]]
+name = "hat"
+instrument = "hat"
+gain = 0.5
+pan = 0.3
+steps = "x . x . x . x . x . x . x . x x"

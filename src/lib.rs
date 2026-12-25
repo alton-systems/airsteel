@@ -5,10 +5,15 @@
 #![forbid(unsafe_code)]
 
 pub mod clock;
+pub mod device;
 pub mod engine;
 pub mod link;
+pub mod play;
 pub mod program;
+pub mod protocol;
+pub mod render;
 pub mod sample;
 pub mod score;
 pub mod sequencer;
+pub mod serve;
 pub mod voice;
