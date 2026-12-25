@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Nothing the engine does on its own makes the output jump.
+//!
+//! Most of these play a file that holds one value for seconds: any cut in
+//! it is a jump as tall as the value, with no wave for it to hide in.
+
+mod common;
+
+use common::{Rig, wav};
+
+const RATE: u32 = 48_000;
+/// The value held is about 0.35 a side; cut, it would jump all of that.
+const THRESHOLD: f32 = 0.01;
+
+fn held(name: &str, frames: usize) -> String {
+    let file = wav(name, RATE, &vec![0.5; frames]);
+    let rests = ". ".repeat(4 * 16 - 1);
+    format!(
+        "tempo = 120\nsteps_per_bar = 4\n[[track]]\ninstrument = \"sample\"\n\
+         file = \"{file}\"\ngain = 1\nsteps = \"x {rests}\""
+    )
+}
+
+fn pad(notes: &str, wave: &str) -> String {
+    format!(
+        "tempo = 120\nsteps_per_bar = 4\n[[track]]\ninstrument = \"synth\"\n\
+         wave = \"{wave}\"\nattack = 0.01\nrelease = 0.02\nsustain = 1\ngain = 0.5\n\
+         notes = \"{notes}\""
+    )
+}
+
+#[test]
+fn a_stop_does_not_click() {
+    for stop_at in [30_000, 30_001, 47_999, 48_000, 71_234] {
+        let mut rig = Rig::new(RATE);
+        rig.load(&held("held-stop.wav", 10 * RATE as usize));
+        rig.controller.play().unwrap();
+        rig.run(stop_at, 256);
+        assert!(rig.out[stop_at - 1][0] > 0.3);
+        rig.controller.stop().unwrap();
+        rig.run(4_800, 256);
+        let jump = rig.biggest_jump(stop_at - 100..stop_at + 4_800);
+        assert!(jump < THRESHOLD, "a jump of {jump} at a stop on {stop_at}");
+        // Faded in 10 ms, and exactly silent soon after.
+        assert!(rig.out[stop_at + 480][0] < 0.001);
+        assert_eq!(rig.out[stop_at + 2_400], [0.0; 2]);
+        assert_eq!(rig.callback.sounding_voices(), 0);
+    }
+}
+
+#[test]
+fn a_swap_does_not_click() {
+    // What sounds goes on through the swap, and nothing jumps.
+    let mut rig = Rig::new(RATE);
+    rig.load(&held("held-swap.wav", 10 * RATE as usize));
+    rig.controller.play().unwrap();
+    rig.run(50_000, 256);
+    rig.load("tempo = 97\nsteps_per_bar = 4");
+    rig.run(100_000, 256);
+    assert_eq!(rig.swaps(), [96_000]);
+    let jump = rig.biggest_jump(1..150_000);
+    assert!(jump < THRESHOLD, "a jump of {jump}");
+
+    // From one chord to another: no jump taller than a steady chord's own.
+    let mut rig = Rig::new(RATE);
+    rig.load(&pad("57+60+64:4", "sine"));
+    rig.controller.play().unwrap();
+    rig.run(50_000, 256);
+    rig.load(&pad("55+59+62:4", "sine"));
+    rig.run(100_000, 256);
+    assert_eq!(rig.swaps(), [96_000]);
+    let steady = rig.biggest_jump(20_000..90_000);
+    let swap = rig.biggest_jump(95_900..98_000);
+    assert!(swap < steady * 1.2, "{swap} at the swap, {steady} before");
+}
+
+#[test]
+fn a_file_that_ends_high_does_not_click() {
+    let mut rig = Rig::new(RATE);
+    rig.load(&held("held-short.wav", 5_000));
+    rig.controller.play().unwrap();
+    rig.run(10_000, 256);
+    let jump = rig.biggest_jump(1..10_000);
+    assert!(jump < THRESHOLD, "a jump of {jump}");
+    assert_eq!(rig.out[9_999], [0.0; 2]);
+}
+
+#[test]
+fn a_stolen_voice_does_not_click() {
+    // The held file, then more held notes than there are voices, silent
+    // ones, so the only thing to hear is the oldest voice being taken.
+    let mut score = held("held-steal.wav", 10 * RATE as usize);
+    for _ in 0..9 {
+        score += "\n[[track]]\ninstrument = \"synth\"\ngain = 0\n\
+                  notes = \".:4 40+41+42+43+44+45+46+47:4\"";
+    }
+    let mut rig = Rig::new(RATE);
+    rig.load(&score);
+    rig.controller.play().unwrap();
+    rig.run(150_000, 1024);
+    assert!(rig.out[95_999][0] > 0.3);
+    assert_eq!(rig.out.last(), Some(&[0.0; 2]), "the voice was taken");
+    let jump = rig.biggest_jump(1..150_000);
+    assert!(jump < THRESHOLD, "a jump of {jump}");
+}
