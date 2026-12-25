@@ -2,13 +2,14 @@
 //! `airsteel-engine play`: plays a file, and again whenever it changes.
 
 use std::ffi::OsString;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-use inotify::{Inotify, WatchMask};
+use notify::event::{AccessKind, AccessMode, EventKind, ModifyKind, RenameMode};
+use notify::{Event, RecommendedWatcher, RecursiveMode};
 
 use crate::device;
 use crate::program::Program;
@@ -21,7 +22,7 @@ pub fn play(path: &Path, buffer: Option<u32>) -> Result<(), String> {
     // device opens.
     let mut text = read_score(path)?;
     let score = Score::from_toml(&text)?;
-    let mut watcher = Watcher::new(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let watcher = Watcher::new(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let quit = Arc::new(AtomicBool::new(false));
     for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
         signal_hook::flag::register(signal, quit.clone()).map_err(|e| e.to_string())?;
@@ -104,39 +105,49 @@ pub fn folder_of(path: &Path) -> PathBuf {
 /// Tells when a file was written. It watches the folder, not the file:
 /// many editors save by putting a new file in the old one's place.
 struct Watcher {
-    inotify: Inotify,
+    /// Watches until it is dropped.
+    _watcher: RecommendedWatcher,
+    events: Receiver<notify::Result<Event>>,
     name: OsString,
 }
 
 impl Watcher {
-    fn new(path: &Path) -> std::io::Result<Self> {
+    fn new(path: &Path) -> notify::Result<Self> {
         let name = path
             .file_name()
-            .ok_or_else(|| std::io::Error::from(ErrorKind::IsADirectory))?
+            .ok_or_else(|| notify::Error::generic("not a file"))?
             .to_owned();
-        let inotify = Inotify::init()?;
-        inotify.watches().add(
-            folder_of(path),
-            WatchMask::CLOSE_WRITE | WatchMask::MOVED_TO,
-        )?;
-        Ok(Self { inotify, name })
+        let (sender, events) = channel();
+        let mut watcher = notify::recommended_watcher(sender)?;
+        notify::Watcher::watch(&mut watcher, &folder_of(path), RecursiveMode::NonRecursive)?;
+        Ok(Self {
+            _watcher: watcher,
+            events,
+            name,
+        })
     }
 
     /// Whether it was written since the last call. Never waits.
-    fn changed(&mut self) -> bool {
-        let mut buffer = [0; 4096];
-        let mut changed = false;
-        while let Ok(events) = self.inotify.read_events(&mut buffer) {
-            let mut any = false;
-            for event in events {
-                any = true;
-                changed |= event.name == Some(&self.name);
-            }
-            if !any {
-                break;
-            }
-        }
-        changed
+    fn changed(&self) -> bool {
+        // Every event is taken, not only up to the first that matters.
+        self.events
+            .try_iter()
+            .flatten()
+            .filter(|event| self.is_save(event))
+            .count()
+            > 0
+    }
+
+    /// Only once the writer is done: before that, the file is half there.
+    fn is_save(&self, event: &Event) -> bool {
+        let done = matches!(
+            event.kind,
+            EventKind::Access(AccessKind::Close(AccessMode::Write))
+                | EventKind::Modify(ModifyKind::Name(RenameMode::To | RenameMode::Both))
+        );
+        // A rename from one name to another gives both, the new one last.
+        let file = event.paths.last().and_then(|path| path.file_name());
+        done && file == Some(&self.name)
     }
 }
 
@@ -150,14 +161,19 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join("score.toml");
         std::fs::write(&path, "a").unwrap();
-        let mut watcher = Watcher::new(&path).unwrap();
-        assert!(!watcher.changed());
+        let watcher = Watcher::new(&path).unwrap();
+        // Events come from another thread, a moment later.
+        let changed = || {
+            std::thread::sleep(Duration::from_millis(100));
+            watcher.changed()
+        };
+        assert!(!changed());
         std::fs::write(&path, "b").unwrap();
-        assert!(watcher.changed());
+        assert!(changed());
         std::fs::write(folder.join("other"), "c").unwrap();
-        assert!(!watcher.changed());
+        assert!(!changed());
         std::fs::rename(folder.join("other"), &path).unwrap();
-        assert!(watcher.changed());
-        assert!(!watcher.changed());
+        assert!(changed());
+        assert!(!changed());
     }
 }

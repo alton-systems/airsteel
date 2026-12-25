@@ -15,8 +15,9 @@ time for a sound card, and an editor shouldn't stop because of one.
    its own, in Rust, and knows nothing of Ashilla or ae. Until the Ashilla
    side exists, scores come from a file or stdin.
 2. **MPL-2.0**, as Ashilla: any program may use it, and changes to its
-   files stay open. Dependencies are MIT, Apache-2.0, BSD, ISC, Zlib or
-   MPL-2.0 only, checked by `cargo deny` in CI.
+   files stay open. Dependencies are MIT, Apache-2.0, BSD, ISC, Zlib,
+   MPL-2.0, CC0-1.0 or BSL-1.0 only, checked by `cargo deny` in CI. (The
+   last two since the amendment below.)
 3. **Existing crates for the plumbing, our own core.** Ours: the score,
    the clock, the sequencer, the swap, the voice pool, the protocol. That
    is where the tests are.
@@ -41,16 +42,12 @@ time for a sound card, and an editor shouldn't stop because of one.
 | `fundsp` | oscillators, noise, filters, the drums' envelopes, interpolation | MIT or Apache-2.0 |
 | `hound` | WAV files, read and written | Apache-2.0 |
 | `serde`, `toml`, `serde_json` | the score and the protocol | MIT or Apache-2.0 |
-| `inotify` | knowing that the score's file changed | ISC |
+| `notify` | knowing that the score's file changed | CC0-1.0 |
 | `signal-hook` | fading out on Ctrl+C | MIT or Apache-2.0 |
 | `assert_no_alloc` | the test of decision 4 | BSD-1-Clause |
 
 Choices that weren't obvious:
 
-- **`inotify`, not `notify`.** `notify` was the first choice, but it is
-  CC0-1.0, and brings `xxhash-rust`, BSL-1.0: neither is on the list.
-  `inotify` is what it uses on Linux. The cost is that `play` is for Linux
-  only; another system needs another watcher, or a wider list.
 - **`unicode-ident` is an exception** to the list, by name, for
   Unicode-3.0. Every derive macro needs it; it runs in the compiler only.
 - **`hound`, not `symphonia`.** Only WAV is wanted, and `hound` also
@@ -81,3 +78,10 @@ No code was taken from any of these.
 
 MIDI in and out, effects, the Ashilla side, the ae package, isolation in
 a sandbox.
+
+## Amendment, 2026-12-25
+
+**CC0-1.0 and BSL-1.0 are allowed.** The first list was too narrow: both
+are permissive and compatible with MPL-2.0. They come with `notify`
+(CC0-1.0) and its `xxhash-rust` (BSL-1.0). The engine had used `inotify`
+alone for a day to keep to the list.

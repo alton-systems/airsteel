@@ -13,7 +13,7 @@ publish = false
 cpal = "0.18.2"
 fundsp = { version = "0.23.0", default-features = false, features = ["std"] }
 hound = "3.5.1"
-inotify = { version = "0.11.5", default-features = false }
+notify = "9.0.1"
 rtrb = "0.4.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -37,3 +37,4 @@ inherits = "release"
 debug = "line-tables-only"
 debug-assertions = true
 overflow-checks = true
+

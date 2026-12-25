@@ -14,6 +14,10 @@ allow = [
     "BSD-1-Clause",
     "BSD-2-Clause",
     "BSD-3-Clause",
+    # xxhash-rust, which notify needs: permissive, and asks nothing of binaries.
+    "BSL-1.0",
+    # notify, which sees a score change on disk: a public-domain dedication.
+    "CC0-1.0",
     "ISC",
     "MIT",
     "MPL-2.0",
