@@ -1,0 +1,2 @@
+Protocol input that once broke the parser, as it was.
+Replayed by `every_regression_stays_fixed` (docs/fuzzing.md).

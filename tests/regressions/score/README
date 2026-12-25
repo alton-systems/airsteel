@@ -1,0 +1,2 @@
+Scores that once broke the parser, as they were.
+Replayed by `every_regression_stays_fixed` (docs/fuzzing.md).

@@ -1,0 +1,698 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The fuzzer (`docs/fuzzing.md`): random input to the parsers, and random
+//! sessions to the scheduler under a clock of the test's own.
+
+mod common;
+
+use std::collections::HashSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use airsteel_engine::engine::Happening;
+use airsteel_engine::program::Program;
+use airsteel_engine::protocol::{Request, read_line};
+use airsteel_engine::sample::{SampleBank, decode_wav};
+use airsteel_engine::score::{Score, Tempo};
+use airsteel_engine::voice::VOICES;
+use common::{Rig, tmp, wav};
+
+const PARSER_SEEDS: u64 = 4_000;
+const SCHEDULER_SEEDS: u64 = 150;
+
+/// `SplitMix64`: small, and the same on every machine.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    fn pick<'a, T: ?Sized>(&mut self, from: &[&'a T]) -> &'a T {
+        from[self.below(from.len())]
+    }
+}
+
+// ---- the parsers ----
+
+const SCORES: [&str; 3] = [
+    include_str!("../examples/drums.toml"),
+    include_str!("../examples/bass.toml"),
+    "tempo = 90\nsteps_per_bar = 4\nbeats_per_bar = 3\n[[track]]\n\
+     instrument = \"sample\"\nfile = \"a.wav\"\npan = -1\nsteps = \"x..x\"\n",
+];
+
+const REQUESTS: [&str; 5] = [
+    r#"{"v":1,"type":"load","score":{"tempo":120,"steps_per_bar":4,"track":[{"instrument":"kick","steps":"x..."},{"instrument":"synth","wave":"sine","notes":"60+64:2 . 36","gain":0.5}]}}"#,
+    r#"{"v":1,"type":"play"}"#,
+    r#"{"v":1,"type":"stop"}"#,
+    r#"{"v":1,"type":"tempo","bpm":99.5}"#,
+    r#"{"v":1,"type":"load","score":{"tempo":20,"steps_per_bar":1}}"#,
+];
+
+/// What breaks parsers, and what scores and messages are made of.
+const PIECES: [&str; 34] = [
+    "0",
+    "-1",
+    "nan",
+    "inf",
+    "-inf",
+    "1e999",
+    "4294967296",
+    "18446744073709551616",
+    "0.0001",
+    "400",
+    "x",
+    ".",
+    ":",
+    "+",
+    "60+64",
+    "36:4096",
+    ":0",
+    "\"",
+    "\"\"\"",
+    "\\u0000",
+    "\\",
+    "{",
+    "}",
+    "[",
+    "]",
+    "[[track]]\n",
+    "[track]\n",
+    "null",
+    "true",
+    "é",
+    "\u{0}",
+    "\n",
+    "instrument = \"synth\"\n",
+    "steps = \"x\"\n",
+];
+
+fn mutate(rng: &mut Rng, text: &str) -> Vec<u8> {
+    let mut bytes = text.as_bytes().to_vec();
+    for _ in 0..1 + rng.below(6) {
+        let at = rng.below(bytes.len() + 1);
+        let end = (at + rng.below(12)).min(bytes.len());
+        match rng.below(7) {
+            0 => {
+                bytes.drain(at..end);
+            }
+            1 => bytes.truncate(at),
+            2 if at < bytes.len() => bytes[at] = rng.next() as u8,
+            3 => {
+                let copy = bytes[at..end].to_vec();
+                let to = rng.below(bytes.len() + 1);
+                bytes.splice(to..to, copy);
+            }
+            4 => {
+                // Deep nesting: a recursive parser without a limit dies here.
+                let many = rng
+                    .pick(&["[", "{\"a\":", "a.", "\"", "x"])
+                    .repeat(1 << rng.below(14));
+                bytes.splice(at..at, many.into_bytes());
+            }
+            _ => {
+                bytes.splice(at..end, rng.pick(&PIECES).bytes());
+            }
+        }
+    }
+    bytes
+}
+
+/// Whatever the text: a valid score or an error message, and a valid one
+/// makes a program that plays.
+fn check_score(text: &str) {
+    check_parsed(Score::from_toml(text));
+}
+
+fn check_parsed(score: Result<Score, String>) {
+    match score {
+        Err(message) => assert!(!message.trim().is_empty(), "an error with no message"),
+        Ok(score) => {
+            let mut rig = Rig::new(8_000);
+            if let Ok(program) = Program::new(&score, &mut rig.bank) {
+                rig.controller.load(program).unwrap();
+                rig.controller.play().unwrap();
+                rig.run(2_000, 256);
+                assert!(rig.out.as_flattened().iter().all(|s| s.abs() <= 1.0));
+            }
+        }
+    }
+}
+
+fn check_request(bytes: &[u8]) {
+    let mut input = bytes;
+    while let Some(line) = read_line(&mut input).unwrap() {
+        match line.and_then(|line| Request::parse(&line)) {
+            Ok(Request::Load(score)) => check_parsed(Ok(score)),
+            Ok(_) => {}
+            Err(message) => assert!(!message.trim().is_empty(), "an error with no message"),
+        }
+    }
+}
+
+fn parser_case(seed: u64) {
+    let mut rng = Rng(seed);
+    match rng.below(5) {
+        0 | 1 => {
+            let score = rng.pick(&SCORES);
+            let bytes = mutate(&mut rng, score);
+            check_score(&String::from_utf8_lossy(&bytes));
+        }
+        2 | 3 => {
+            let request = rng.pick(&REQUESTS);
+            check_request(&mutate(&mut rng, request));
+        }
+        _ => {
+            let mut file = std::fs::read(tmp().join("fuzz-small.wav")).unwrap();
+            for _ in 0..1 + rng.below(4) {
+                // Mostly in the header, where the sizes are.
+                let at = rng.below(file.len().min(80));
+                file[at] = rng.next() as u8;
+            }
+            file.truncate(rng.below(file.len() * 4).max(1));
+            if let Err(message) = decode_wav(&file, 8_000) {
+                assert!(!message.trim().is_empty(), "an error with no message");
+            }
+        }
+    }
+}
+
+// ---- the scheduler ----
+
+/// One line of a regression file.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Action {
+    /// The score `made_up` makes from this seed.
+    Load(u64),
+    Play,
+    Stop,
+    /// In thousandths of a BPM.
+    Tempo(u32),
+    /// This many frames pass, in one callback.
+    Run(usize),
+}
+
+impl Action {
+    fn random(rng: &mut Rng) -> Self {
+        match rng.below(20) {
+            0..=2 => Self::Load(rng.next() % 100_000),
+            3..=4 => Self::Play,
+            5 => Self::Stop,
+            6..=7 => Self::Tempo(20_000 + rng.below(380_001) as u32),
+            8..=9 => Self::Run(1 + rng.below(40)),
+            _ => Self::Run(1 + rng.below(4_000)),
+        }
+    }
+
+    fn to_line(self) -> String {
+        match self {
+            Self::Load(seed) => format!("load {seed}"),
+            Self::Play => "play".into(),
+            Self::Stop => "stop".into(),
+            Self::Tempo(milli) => format!("tempo {milli}"),
+            Self::Run(frames) => format!("run {frames}"),
+        }
+    }
+
+    fn from_line(line: &str) -> Self {
+        let mut words = line.split(' ');
+        let verb = words.next().unwrap();
+        let mut number = || words.next().unwrap().parse::<u64>().unwrap();
+        match verb {
+            "load" => Self::Load(number()),
+            "play" => Self::Play,
+            "stop" => Self::Stop,
+            "tempo" => Self::Tempo(number() as u32),
+            "run" => Self::Run(number() as usize),
+            _ => panic!("what is {line:?}?"),
+        }
+    }
+}
+
+/// Step, pitch, length.
+type ExpectedNote = (u32, u8, u32);
+
+/// What the engine should be playing, kept apart from its own code.
+#[derive(Clone)]
+struct Expected {
+    milli_bpm: u32,
+    beats: u32,
+    steps_per_bar: u32,
+    /// For each track, its length and its notes.
+    tracks: Vec<(u32, Vec<ExpectedNote>)>,
+}
+
+/// A random score, as its text and as what the text means.
+fn made_up(seed: u64) -> (String, Expected) {
+    let mut rng = Rng(seed);
+    let steps_per_bar = 1 + rng.below(12) as u32;
+    let beats = 1 + rng.below(6) as u32;
+    let milli_bpm = 100_000 + rng.below(300_001) as u32;
+    let mut text = format!(
+        "tempo = {}.{:03}\nsteps_per_bar = {steps_per_bar}\nbeats_per_bar = {beats}\n",
+        milli_bpm / 1000,
+        milli_bpm % 1000
+    );
+    let mut tracks = Vec::new();
+    for _ in 0..rng.below(6) {
+        let length = steps_per_bar * (1 + rng.below(3) as u32);
+        let mut notes = Vec::new();
+        let mut words = String::new();
+        let instrument = rng.pick(&["synth", "synth", "kick", "snare", "hat", "sample"]);
+        let mut step = 0;
+        while step < length {
+            if instrument != "synth" {
+                if rng.below(2) == 0 {
+                    notes.push((step, 60, 1));
+                    words += "x ";
+                } else {
+                    words += ". ";
+                }
+                step += 1;
+                continue;
+            }
+            let lasts = 1 + rng.below((length - step) as usize) as u32;
+            if rng.below(4) == 0 {
+                words += &format!(".:{lasts} ");
+            } else {
+                let lowest = rng.below(100) as u8;
+                let chord: Vec<u8> = (0..1 + rng.below(8) as u8)
+                    .map(|i| lowest + i * 3)
+                    .collect();
+                notes.extend(chord.iter().map(|pitch| (step, *pitch, lasts)));
+                let chord: Vec<String> = chord.iter().map(u8::to_string).collect();
+                words += &format!("{}:{lasts} ", chord.join("+"));
+            }
+            step += lasts;
+        }
+        text += &format!("[[track]]\ninstrument = \"{instrument}\"\n");
+        text += &match instrument {
+            "synth" => format!("release = {}\nnotes = \"{words}\"\n", rng.below(3)),
+            "sample" => format!("file = \"fuzz-small.wav\"\nsteps = \"{words}\"\n"),
+            _ => format!("steps = \"{words}\"\n"),
+        };
+        tracks.push((length, notes));
+    }
+    let expected = Expected {
+        milli_bpm,
+        beats,
+        steps_per_bar,
+        tracks,
+    };
+    (text, expected)
+}
+
+/// A second scheduler, as simple as can be, to hold the engine's log to.
+struct Model {
+    rate: u32,
+    playing: bool,
+    /// The exact time of the next step, in frames.
+    next: f64,
+    bar: u64,
+    step: u32,
+    current: Option<Expected>,
+    pending: Option<Expected>,
+    frame: u64,
+}
+
+impl Model {
+    fn apply(&mut self, action: Action) {
+        match action {
+            Action::Load(seed) => {
+                let (_, score) = made_up(seed);
+                if self.playing {
+                    self.pending = Some(score);
+                } else {
+                    self.current = Some(score);
+                }
+            }
+            Action::Play => {
+                if !self.playing && self.current.is_some() {
+                    self.playing = true;
+                    self.next = self.frame as f64;
+                    (self.bar, self.step) = (0, 0);
+                }
+            }
+            Action::Stop => {
+                self.playing = false;
+                if let Some(score) = self.pending.take() {
+                    self.current = Some(score);
+                }
+            }
+            Action::Tempo(milli) => {
+                for score in [&mut self.current, &mut self.pending].into_iter().flatten() {
+                    score.milli_bpm = milli;
+                }
+            }
+            Action::Run(_) => {}
+        }
+    }
+
+    /// Holds a callback's log to what had to happen in it.
+    fn check(&mut self, frames: usize, log: &[Happening]) {
+        let end = self.frame + frames as u64;
+        let mut log = log.iter().peekable();
+        while let Some(happening) = log.next() {
+            let Happening::Step {
+                frame,
+                bar,
+                step,
+                swapped,
+            } = *happening
+            else {
+                panic!("a note outside a step: {happening:?}");
+            };
+            assert!(self.playing, "a step while stopped");
+            assert!(
+                (self.frame..end).contains(&frame),
+                "a step at {frame}, outside its callback"
+            );
+            // The engine rounds down; the rest is this sum's own error.
+            let early = self.next - frame as f64;
+            assert!(
+                (-0.001..1.001).contains(&early),
+                "step {step} of bar {bar} at {frame}, not {}",
+                self.next
+            );
+            assert_eq!((bar, step), (self.bar, self.step), "a step lost or doubled");
+            assert_eq!(
+                swapped,
+                step == 0 && self.pending.is_some(),
+                "a swap must be at the first bar after its load, and only there"
+            );
+            if swapped {
+                self.current = self.pending.take();
+            }
+            let score = self.current.as_ref().expect("playing needs a score");
+
+            let position = bar * u64::from(score.steps_per_bar) + u64::from(step);
+            let mut due = Vec::new();
+            for (track, (length, notes)) in score.tracks.iter().enumerate() {
+                let here = (position % u64::from(*length)) as u32;
+                let notes = notes.iter().filter(|n| n.0 == here);
+                due.extend(notes.map(|n| (frame, track, n.1, n.2)));
+            }
+            let mut started = Vec::new();
+            while let Some(Happening::Note { frame, track, note }) =
+                log.next_if(|h| matches!(h, Happening::Note { .. }))
+            {
+                started.push((*frame, *track, note.pitch, note.length));
+            }
+            assert_eq!(started, due, "notes lost, doubled or out of place");
+
+            self.next += 60_000.0 * f64::from(score.beats) * f64::from(self.rate)
+                / (f64::from(score.milli_bpm) * f64::from(score.steps_per_bar));
+            self.step += 1;
+            if self.step == score.steps_per_bar {
+                self.step = 0;
+                self.bar += 1;
+            }
+        }
+        assert!(
+            !self.playing || self.next + 0.001 >= end as f64,
+            "the step at {} never came",
+            self.next
+        );
+        self.frame = end;
+    }
+}
+
+fn session(rate: u32, actions: &[Action]) {
+    let mut rig = Rig::new(rate);
+    let mut model = Model {
+        rate,
+        playing: false,
+        next: 0.0,
+        bar: 0,
+        step: 0,
+        current: None,
+        pending: None,
+        frame: 0,
+    };
+    let (mut loaded, mut freed, mut waiting) = (0, 0, 0);
+    let mut stopped_for = 0;
+    for action in actions {
+        let sent = match *action {
+            Action::Load(seed) => {
+                let score = Score::from_toml(&made_up(seed).0).unwrap();
+                let program = Program::new(&score, &mut rig.bank).unwrap();
+                rig.controller.load(program)
+            }
+            Action::Play => rig.controller.play(),
+            Action::Stop => rig.controller.stop(),
+            Action::Tempo(milli) => rig
+                .controller
+                .tempo(Tempo::from_bpm(f64::from(milli) / 1000.0).unwrap()),
+            Action::Run(frames) => {
+                let mut out = vec![0f32; frames * 2];
+                let mut log = Vec::new();
+                rig.callback.fill_watched(&mut out, 2, |h| log.push(h));
+                model.check(frames, &log);
+                waiting = 0;
+
+                assert!(
+                    out.iter().all(|s| s.abs() <= 1.0),
+                    "a sample out of range, or not a number"
+                );
+                let voices = rig.callback.sounding_voices();
+                assert!(voices <= VOICES, "{voices} voices");
+                stopped_for = if model.playing {
+                    0
+                } else {
+                    stopped_for + frames
+                };
+                assert!(
+                    stopped_for <= rate as usize / 90 || voices == 0,
+                    "voices left sounding after a stop"
+                );
+
+                let bars: Vec<u64> = std::iter::from_fn(|| rig.controller.next_bar()).collect();
+                let logged: Vec<u64> = log
+                    .iter()
+                    .filter_map(|h| match h {
+                        Happening::Step { bar, step: 0, .. } => Some(*bar),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(bars, logged, "the bars reported");
+
+                freed += rig.controller.free_retired();
+                rig.bank.free_unused();
+                let held = usize::from(model.current.is_some());
+                let held = held + usize::from(model.pending.is_some());
+                assert_eq!(loaded, freed + held, "a program lost or freed early");
+                continue;
+            }
+        };
+        // A full queue refuses the command, and says so; nothing else does.
+        waiting += 1;
+        assert_eq!(sent.is_ok(), waiting <= 64);
+        if sent.is_ok() {
+            loaded += usize::from(matches!(action, Action::Load(_)));
+            model.apply(*action);
+        }
+    }
+}
+
+fn random_actions(seed: u64) -> (u32, Vec<Action>) {
+    let mut rng = Rng(seed);
+    let rate = [8_000, 11_025, 22_050][rng.below(3)];
+    let mut actions = vec![Action::Load(rng.next() % 100_000), Action::Play];
+    for _ in 0..rng.below(120) {
+        if rng.below(60) == 0 {
+            // A burst, more than the queue holds.
+            for _ in 0..70 {
+                actions.push(Action::random(&mut rng));
+                if let Some(Action::Run(_)) = actions.last() {
+                    actions.pop();
+                }
+            }
+        }
+        actions.push(Action::random(&mut rng));
+    }
+    (rate, actions)
+}
+
+fn survives(case: impl FnOnce()) -> bool {
+    catch_unwind(AssertUnwindSafe(case)).is_ok()
+}
+
+/// Drops actions as long as it still breaks.
+fn shrink(rate: u32, mut actions: Vec<Action>) -> Vec<Action> {
+    let mut size = actions.len() / 2;
+    while size > 0 {
+        let mut at = 0;
+        while at < actions.len() {
+            let mut fewer = actions.clone();
+            fewer.drain(at..(at + size).min(actions.len()));
+            if survives(|| session(rate, &fewer)) {
+                at += size;
+            } else {
+                actions = fewer;
+            }
+        }
+        size /= 2;
+    }
+    actions
+}
+
+fn scheduler_case(seed: u64) {
+    let (rate, actions) = random_actions(seed);
+    if survives(|| session(rate, &actions)) {
+        return;
+    }
+    let actions = shrink(rate, actions);
+    let lines: Vec<String> = actions.iter().map(|a| a.to_line()).collect();
+    let file = regressions("scheduler").join(format!("seed-{seed}.txt"));
+    std::fs::write(&file, format!("{rate}\n{}\n", lines.join("\n"))).unwrap();
+    panic!("seed {seed} breaks the scheduler: see {}", file.display());
+}
+
+// ---- running them ----
+
+fn regressions(kind: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/regressions")
+        .join(kind)
+}
+
+fn prepare() {
+    // One writes it for all: tests run at the same time.
+    static FILE: std::sync::Once = std::sync::Once::new();
+    FILE.call_once(|| {
+        let samples: Vec<f32> = (0..200).map(|i| 1.0 - i as f32 / 200.0).collect();
+        wav("fuzz-small.wav", 8_000, &samples);
+    });
+}
+
+#[test]
+fn a_short_run_breaks_no_parser() {
+    prepare();
+    for seed in 0..PARSER_SEEDS {
+        assert!(survives(|| parser_case(seed)), "parser seed {seed}");
+    }
+}
+
+#[test]
+fn a_short_run_breaks_no_schedule() {
+    prepare();
+    for seed in 0..SCHEDULER_SEEDS {
+        scheduler_case(seed);
+    }
+}
+
+#[test]
+fn every_regression_stays_fixed() {
+    prepare();
+    let files = |kind| {
+        let folder = std::fs::read_dir(regressions(kind)).unwrap();
+        folder
+            .map(|f| f.unwrap().path())
+            .filter(|p| p.file_name().unwrap() != "README")
+    };
+    for file in files("scheduler") {
+        let text = std::fs::read_to_string(&file).unwrap();
+        let (rate, actions) = text.split_once('\n').unwrap();
+        let actions: Vec<Action> = actions.lines().map(Action::from_line).collect();
+        println!("{}", file.display());
+        session(rate.parse().unwrap(), &actions);
+    }
+    for file in files("score") {
+        println!("{}", file.display());
+        check_score(&String::from_utf8_lossy(&std::fs::read(&file).unwrap()));
+    }
+    for file in files("request") {
+        println!("{}", file.display());
+        check_request(&std::fs::read(&file).unwrap());
+    }
+}
+
+/// The checks can fail: a model told something else than the engine was
+/// must notice.
+#[test]
+fn the_model_notices_a_difference() {
+    prepare();
+    let play = |change: &dyn Fn(&mut Model)| {
+        let (text, _) = made_up(7);
+        let mut rig = Rig::new(8_000);
+        rig.load(&text);
+        rig.controller.play().unwrap();
+        let mut model = Model {
+            rate: 8_000,
+            playing: false,
+            next: 0.0,
+            bar: 0,
+            step: 0,
+            current: None,
+            pending: None,
+            frame: 0,
+        };
+        model.apply(Action::Load(7));
+        model.apply(Action::Play);
+        change(&mut model);
+        rig.run(20_000, 20_000);
+        survives(|| model.check(20_000, &rig.log))
+    };
+    assert!(!made_up(7).1.tracks.is_empty());
+    assert!(play(&|_| {}));
+    assert!(!play(&|m| m.apply(Action::Tempo(99_000))));
+    assert!(!play(&|m| m.apply(Action::Load(8))));
+    assert!(!play(&|m| m.playing = false));
+    assert!(!play(&|m| m.next += 2.0));
+    assert!(!play(&|m| m.step += 1));
+    assert!(!play(&|m| {
+        m.current.as_mut().unwrap().tracks.pop();
+    }));
+}
+
+/// `AIRSTEEL_FUZZ_SECONDS=600 cargo test --profile fuzz --test fuzz long --
+/// --ignored --nocapture`
+#[test]
+#[ignore = "runs for as long as AIRSTEEL_FUZZ_SECONDS says"]
+fn a_long_run() {
+    prepare();
+    let number = |name: &str| std::env::var(name).ok().map(|v| v.parse::<u64>().unwrap());
+    let seconds = number("AIRSTEEL_FUZZ_SECONDS").unwrap_or(60);
+    let first = number("AIRSTEEL_FUZZ_SEED").unwrap_or_else(|| {
+        let now = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap();
+        now.as_millis() as u64
+    });
+    let start = Instant::now();
+    let mut broken = HashSet::new();
+    let mut seed = first;
+    while start.elapsed() < Duration::from_secs(seconds) {
+        for (what, case) in [
+            ("parser", parser_case as fn(u64)),
+            ("scheduler", scheduler_case),
+        ] {
+            if !survives(|| case(seed)) {
+                broken.insert((what, seed));
+            }
+        }
+        seed += 1;
+    }
+    println!("{} seeds from {first}, broken: {broken:?}", seed - first);
+    assert!(broken.is_empty());
+}
+
+/// The bank gives the same data for the same file, and reads it again
+/// when it changes.
+#[test]
+fn a_sample_that_changes_is_read_again() {
+    let name = wav("bank.wav", 8_000, &[0.5; 10]);
+    let mut bank = SampleBank::new(8_000, tmp());
+    let first = bank.load(&name).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first, &bank.load(&name).unwrap()));
+    wav("bank.wav", 8_000, &[0.25; 20]);
+    let second = bank.load(&name).unwrap();
+    assert_eq!((first.frames.len(), second.frames.len()), (10, 20));
+}
