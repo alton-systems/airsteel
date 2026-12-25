@@ -58,7 +58,7 @@ latency the device reported.
 `play` and `serve` ask the device for 256 frames at a time: enough for a
 score that plays by itself, where nobody feels the delay. To play live from
 a keyboard, use `--buffer 128`: less delay, and less time to spare. 64 is
-less still, but read on.
+less still, but some speakers need a setting first: see below.
 
 With PipeWire, the engine asks for a delay that matches its buffer
 (`PIPEWIRE_LATENCY`). That is a wish, weighed with those of other programs.
@@ -85,6 +85,43 @@ running, and their driver may get stuck. Opened at 64 right after playing at
 it stopped 2 times in 8, some 20 seconds in. The engine says when the device
 stops asking for sound; wait some seconds and start it again. 128 never did
 it.
+
+### Optional: 64 frames without the silence
+
+What gets stuck there is the speakers' own margin: PipeWire keeps only 24
+frames ahead of the card (its *headroom*). With 128 it never stopped: 15
+times out of 15 right after playing at 256, two of them for 90 seconds, and
+7 of 7 after a pause. With 24, in the same test, it stopped 8 times in 8.
+
+**The cost is delay, for every program that plays on those speakers.** At
+`--buffer 64` the latency goes from 4.5 to 6.7 ms, still less than the 8.5 of
+`--buffer 128`. More headroom only adds more: 9.3 ms with 256, 14.7 with 512.
+
+It is a setting of yours, and the engine never touches it. Find the name of
+the speakers:
+
+```sh
+wpctl inspect @DEFAULT_AUDIO_SINK@ | grep node.name
+```
+
+Put it in `~/.config/wireplumber/wireplumber.conf.d/90-headroom.conf`
+(WirePlumber 0.5; this one is the Nitro V15's):
+
+```
+monitor.alsa.rules = [
+  {
+    matches = [
+      { node.name = "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Speaker__sink" }
+    ]
+    actions = {
+      update-props = { api.alsa.headroom = 128 }
+    }
+  }
+]
+```
+
+Then `systemctl --user restart wireplumber`, which cuts whatever is playing
+for a moment. To undo it, delete the file and restart it again.
 
 ### Real-time priority
 

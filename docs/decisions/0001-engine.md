@@ -128,8 +128,14 @@ What was measured, at 64 frames with every core busy:
   what we want without counting on that.
 - What sets it off is a change of quantum with the speakers running. Forcing
   the quantum makes it rarer, and doesn't cure it.
-- So the cause is likely below the engine, in the sink. PipeWire gives this
-  card 24 frames of headroom (`api.alsa.headroom`). More may help; it is a
-  setting of the system, and hasn't been tried.
+- The cause is below the engine, in the sink. PipeWire gives this card 24
+  frames of headroom (`api.alsa.headroom`). With 128, set through
+  WirePlumber, it stopped 0 times in 22, 15 of them right after playing at
+  256; with 24, in the same test, 8 in 8 of those. It adds 2.2 ms to
+  whatever plays on the speakers.
+- **The engine doesn't set the headroom.** It is the user's, it holds for
+  every program, and it takes a restart of WirePlumber. The README gives it
+  as an option. Without it, 128 frames are what we recommend for playing
+  live.
 - The variables are read when the device opens, so `main` sets them first,
   before there is a second thread.
