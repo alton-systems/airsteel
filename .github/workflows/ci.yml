@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: MPL-2.0
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: ALSA's headers
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      # No audio device here, and none needed.
+      - run: cargo test --locked
+
+  # The rust-version of Cargo.toml.
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.96
+      - uses: Swatinem/rust-cache@v2
+      - name: ALSA's headers
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo check --locked
+
+  licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses bans sources
+      - name: every source file says its licence
+        run: |
+          missing=$(git ls-files '*.rs' '*.toml' '*.yml' |
+            xargs grep -L 'SPDX-License-Identifier: MPL-2.0' || true)
+          test -z "$missing" || { echo "No SPDX line: $missing"; exit 1; }
+
+  # Apart, so that a new advisory is a red job of its own.
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
+
+  # CONTRIBUTING.md. The checkout is GitHub's test merge: main is its
+  # first parent, the pull request its second.
+  dco:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: every commit is signed off
+        run: |
+          for commit in $(git rev-list --no-merges HEAD^1..HEAD^2); do
+            git log -1 --format=%B "$commit" | grep -q '^Signed-off-by: .* <.*@.*>$' ||
+              { echo "Not signed off: $commit"; exit 1; }
+          done
