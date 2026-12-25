@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Turns the sequencer's steps into sound, frame by frame. Everything here
+//! runs in the audio callback: no allocation, no lock, no I/O.
+
+use crate::program::Program;
+use crate::score::{Note, Tempo};
+use crate::sequencer::{Retired, Sequencer};
+use crate::voice::VoicePool;
+
+pub struct Engine {
+    sequencer: Sequencer,
+    voices: VoicePool,
+    /// Frames rendered since the engine was made.
+    frame: u64,
+}
+
+/// What happened, and on which frame, for whoever watches a render.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Happening {
+    /// `bar` and `step` count from 0.
+    Step {
+        frame: u64,
+        bar: u64,
+        step: u32,
+        swapped: bool,
+    },
+    Note {
+        frame: u64,
+        track: usize,
+        note: Note,
+    },
+}
+
+impl Engine {
+    pub fn new(sample_rate: u32) -> Self {
+        Self {
+            sequencer: Sequencer::new(sample_rate),
+            voices: VoicePool::new(sample_rate),
+            frame: 0,
+        }
+    }
+
+    pub fn load(&mut self, program: Box<Program>) -> Retired {
+        self.sequencer.load(program)
+    }
+
+    pub fn play(&mut self) {
+        self.sequencer.play();
+    }
+
+    pub fn stop(&mut self) -> Retired {
+        self.voices.stop();
+        self.sequencer.stop()
+    }
+
+    pub fn set_tempo(&mut self, tempo: Tempo) {
+        self.sequencer.set_tempo(tempo);
+    }
+
+    pub fn sounding_voices(&self) -> usize {
+        self.voices.sounding()
+    }
+
+    /// Fills `out`. `watch` hears of every step and note as it starts, and
+    /// `retire` gets each program that was replaced.
+    pub fn render(
+        &mut self,
+        out: &mut [[f32; 2]],
+        mut watch: impl FnMut(Happening),
+        mut retire: impl FnMut(Retired),
+    ) {
+        out.fill([0.0; 2]);
+        let mut rest = &mut *out;
+        while !rest.is_empty() {
+            if self.sequencer.frames_to_step() == Some(0) {
+                retire(self.start_step(&mut watch));
+            }
+            let frames = match self.sequencer.frames_to_step() {
+                Some(to_step) => rest
+                    .len()
+                    .min(usize::try_from(to_step).unwrap_or(usize::MAX)),
+                None => rest.len(),
+            };
+            let (now, later) = rest.split_at_mut(frames);
+            self.voices.render(now);
+            self.sequencer.advance(frames as u64);
+            self.frame += frames as u64;
+            rest = later;
+        }
+        for sample in out.as_flattened_mut() {
+            *sample = sample.clamp(-1.0, 1.0);
+        }
+    }
+
+    fn start_step(&mut self, watch: &mut impl FnMut(Happening)) -> Retired {
+        let Some(start) = self.sequencer.start_step() else {
+            return Retired(None);
+        };
+        let frame = self.frame;
+        watch(Happening::Step {
+            frame,
+            bar: start.bar,
+            step: start.step,
+            swapped: start.swapped,
+        });
+        self.voices.step();
+        let tracks = self.sequencer.program().map_or(&[][..], |p| &p.tracks);
+        for (track, playing) in tracks.iter().enumerate() {
+            for note in playing.notes_at(start.steps_since_start) {
+                let gains = [playing.left, playing.right];
+                self.voices
+                    .start(&playing.sound, note.pitch, note.length, gains);
+                watch(Happening::Note {
+                    frame,
+                    track,
+                    note: *note,
+                });
+            }
+        }
+        start.retired
+    }
+}

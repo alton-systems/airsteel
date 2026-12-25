@@ -1,0 +1,430 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The voice pool: a fixed number of voices, all made up front. Each can
+//! play any sound, so starting a note only sets numbers.
+//!
+//! Oscillators, noise, filters and the drums' envelopes are fundsp's. The
+//! ADSR is ours: fundsp's `adsr_live` looks at its gate only every 2 ms or
+//! so, at jittered times, and here a note is released on an exact frame.
+
+use std::sync::Arc;
+
+use fundsp::prelude::{
+    AudioNode, Envelope, FixedSvf, HighpassMode, Noise, PolySaw, PolySquare, Sine, SvfParams,
+};
+
+use crate::program::Sound;
+use crate::sample::Sample;
+use crate::score::{Adsr, Wave};
+
+pub const VOICES: usize = 64;
+
+/// How long a voice takes to go silent on a stop.
+const STOP_SECONDS: f32 = 0.010;
+/// How fast the step left by a voice cut short dies away.
+const RESIDUE_SECONDS: f32 = 0.003;
+/// The shortest attack and release: shorter ones click.
+const MIN_RAMP_SECONDS: f32 = 0.001;
+
+/// An envelope over time since the note started.
+type Curve = Envelope<f32, fn(f32) -> f32, f32>;
+
+pub struct VoicePool {
+    sample_rate: f32,
+    voices: Box<[Voice]>,
+    started: u64,
+    /// A voice cut short leaves its last value here, and it fades out: the
+    /// output never jumps.
+    residue: [f32; 2],
+    residue_decay: f32,
+}
+
+impl VoicePool {
+    pub fn new(sample_rate: u32) -> Self {
+        let sample_rate = sample_rate as f32;
+        Self {
+            sample_rate,
+            voices: (0..VOICES).map(|_| Voice::new(sample_rate)).collect(),
+            started: 0,
+            residue: [0.0; 2],
+            residue_decay: (-1.0 / (RESIDUE_SECONDS * sample_rate)).exp(),
+        }
+    }
+
+    pub fn sounding(&self) -> usize {
+        self.voices.iter().filter(|v| v.is_sounding()).count()
+    }
+
+    /// A step begins: notes that have lasted their steps are released.
+    pub fn step(&mut self) {
+        for voice in &mut self.voices {
+            voice.step();
+        }
+    }
+
+    pub fn start(&mut self, sound: &Sound, pitch: u8, steps: u32, gains: [f32; 2]) {
+        // A free voice, or else the one least missed: on its way out
+        // already, and the oldest of those.
+        let Some(voice) = self
+            .voices
+            .iter_mut()
+            .min_by_key(|v| (v.is_sounding(), !v.stopping, !v.is_released(), v.age))
+        else {
+            return;
+        };
+        if voice.is_sounding() {
+            for (residue, last) in self.residue.iter_mut().zip(voice.last) {
+                *residue += last;
+            }
+        }
+        self.started += 1;
+        voice.start(sound, pitch, steps, gains, self.sample_rate);
+        voice.age = self.started;
+    }
+
+    /// Everything fades out, quickly.
+    pub fn stop(&mut self) {
+        for voice in &mut self.voices {
+            voice.stopping = true;
+        }
+    }
+
+    /// Adds the voices' sound to `out`.
+    pub fn render(&mut self, out: &mut [[f32; 2]]) {
+        for frame in out {
+            for voice in self.voices.iter_mut().filter(|v| v.is_sounding()) {
+                // One that ends may do so on a value that isn't 0: a
+                // recording can stop anywhere.
+                let sum = match voice.next() {
+                    Some(_) => &mut *frame,
+                    None => &mut self.residue,
+                };
+                sum[0] += voice.last[0];
+                sum[1] += voice.last[1];
+            }
+            for (sample, residue) in frame.iter_mut().zip(&mut self.residue) {
+                *sample += *residue;
+                *residue *= self.residue_decay;
+                // Not down to denormal numbers, which are slow.
+                if residue.abs() < 1e-6 {
+                    *residue = 0.0;
+                }
+            }
+        }
+    }
+}
+
+enum Playing {
+    Nothing,
+    Synth { wave: Wave, hz: f32 },
+    Kick,
+    Snare,
+    Hat,
+    Sample { sample: Arc<Sample>, next: usize },
+}
+
+struct Voice {
+    playing: Playing,
+    /// Which start this was, to tell the oldest.
+    age: u64,
+    /// Steps until the note is released.
+    held: u32,
+    gains: [f32; 2],
+    /// What it gave last.
+    last: [f32; 2],
+    stopping: bool,
+    /// 1, or on the way to 0 when stopping.
+    fade: f32,
+    fade_per_frame: f32,
+    /// How much longer a drum sounds.
+    frames_left: u32,
+    adsr: AdsrRamp,
+    sine: Sine<f64>,
+    saw: PolySaw<f64>,
+    square: PolySquare<f64>,
+    noise: Noise,
+    highpass: FixedSvf<f32, HighpassMode<f32>>,
+    kick_hz: Curve,
+    kick_level: Curve,
+    snare_body: Curve,
+    snare_level: Curve,
+    hat_level: Curve,
+}
+
+/// Falls from 1 to exactly 0 in `seconds`.
+fn fall(t: f32, seconds: f32) -> f32 {
+    (1.0 - t / seconds).max(0.0).powi(3)
+}
+
+const KICK_SECONDS: f32 = 0.40;
+const SNARE_SECONDS: f32 = 0.20;
+const HAT_SECONDS: f32 = 0.06;
+
+impl Voice {
+    fn new(sample_rate: f32) -> Self {
+        let curve = |f: fn(f32) -> f32| {
+            let mut curve = Curve::new(0.001, f);
+            curve.set_sample_rate(sample_rate.into());
+            curve
+        };
+        let mut voice = Self {
+            playing: Playing::Nothing,
+            age: 0,
+            held: 0,
+            gains: [0.0; 2],
+            last: [0.0; 2],
+            stopping: false,
+            fade: 1.0,
+            fade_per_frame: 1.0 / (STOP_SECONDS * sample_rate),
+            frames_left: 0,
+            adsr: AdsrRamp::default(),
+            sine: Sine::with_phase(0.0),
+            saw: PolySaw::with_phase(0.5),
+            square: PolySquare::with_phase(0.0),
+            noise: Noise::new(),
+            highpass: FixedSvf::new(
+                HighpassMode::default(),
+                &SvfParams {
+                    sample_rate,
+                    cutoff: 1000.0,
+                    q: 0.7,
+                    gain: 1.0,
+                },
+            ),
+            kick_hz: curve(|t| 45.0 + 160.0 * (-t * 40.0).exp()),
+            kick_level: curve(|t| fall(t, KICK_SECONDS)),
+            snare_body: curve(|t| 0.5 * fall(t, 0.10)),
+            snare_level: curve(|t| 0.5 * fall(t, SNARE_SECONDS)),
+            hat_level: curve(|t| 0.5 * fall(t, HAT_SECONDS)),
+        };
+        voice.sine.set_sample_rate(sample_rate.into());
+        voice.saw.set_sample_rate(sample_rate.into());
+        voice.square.set_sample_rate(sample_rate.into());
+        voice
+    }
+
+    fn is_sounding(&self) -> bool {
+        !matches!(self.playing, Playing::Nothing)
+    }
+
+    fn is_released(&self) -> bool {
+        self.adsr.stage == Stage::Release
+    }
+
+    fn start(&mut self, sound: &Sound, pitch: u8, steps: u32, gains: [f32; 2], rate: f32) {
+        self.held = steps;
+        self.gains = gains;
+        self.last = [0.0; 2];
+        self.stopping = false;
+        self.fade = 1.0;
+        self.adsr = AdsrRamp::default();
+        self.sine.reset();
+        self.noise.reset();
+        self.highpass.reset();
+        // Below half the sample rate, however low that is.
+        let cutoff = |hz: f32| hz.min(rate * 0.4);
+        let mut drum = |seconds: f32| self.frames_left = (seconds * rate).ceil() as u32;
+        self.playing = match sound {
+            Sound::Synth { wave, envelope } => {
+                self.adsr = AdsrRamp::new(envelope, rate);
+                self.saw.reset();
+                self.square.reset();
+                Playing::Synth {
+                    wave: *wave,
+                    hz: 440.0 * ((f32::from(pitch) - 69.0) / 12.0).exp2(),
+                }
+            }
+            Sound::Kick => {
+                drum(KICK_SECONDS);
+                self.kick_hz.reset();
+                self.kick_level.reset();
+                Playing::Kick
+            }
+            Sound::Snare => {
+                drum(SNARE_SECONDS);
+                self.snare_body.reset();
+                self.snare_level.reset();
+                self.highpass.set_cutoff(cutoff(1_800.0));
+                Playing::Snare
+            }
+            Sound::Hat => {
+                drum(HAT_SECONDS);
+                self.hat_level.reset();
+                self.highpass.set_cutoff(cutoff(8_000.0));
+                Playing::Hat
+            }
+            Sound::Sample(sample) => Playing::Sample {
+                sample: sample.clone(),
+                next: 0,
+            },
+        };
+    }
+
+    fn step(&mut self) {
+        if self.held > 0 {
+            self.held -= 1;
+            if self.held == 0 {
+                self.adsr.release();
+            }
+        }
+    }
+
+    /// The next frame, or `None` once it has ended and is free again.
+    fn next(&mut self) -> Option<[f32; 2]> {
+        let frame = self.sound().filter(|_| self.fade > 0.0);
+        let Some([left, right]) = frame else {
+            self.playing = Playing::Nothing;
+            return None;
+        };
+        self.last = [
+            left * self.gains[0] * self.fade,
+            right * self.gains[1] * self.fade,
+        ];
+        if self.stopping {
+            self.fade -= self.fade_per_frame;
+        }
+        Some(self.last)
+    }
+
+    fn sound(&mut self) -> Option<[f32; 2]> {
+        let nothing = &[].into();
+        if matches!(self.playing, Playing::Kick | Playing::Snare | Playing::Hat) {
+            self.frames_left = self.frames_left.checked_sub(1)?;
+        }
+        let mono = match &mut self.playing {
+            Playing::Nothing => return None,
+            Playing::Synth { wave, hz } => {
+                let level = self.adsr.next()?;
+                let hz = &[*hz].into();
+                level
+                    * match wave {
+                        Wave::Sine => self.sine.tick(hz)[0],
+                        Wave::Saw => self.saw.tick(hz)[0],
+                        Wave::Square => self.square.tick(hz)[0],
+                    }
+            }
+            Playing::Kick => {
+                let hz = self.kick_hz.tick(nothing);
+                self.kick_level.tick(nothing)[0] * self.sine.tick(&hz)[0]
+            }
+            Playing::Snare => {
+                let body = self.sine.tick(&[185.0].into())[0];
+                let rattle = self.highpass.tick(&self.noise.tick(nothing))[0];
+                body * self.snare_body.tick(nothing)[0] + rattle * self.snare_level.tick(nothing)[0]
+            }
+            Playing::Hat => {
+                self.highpass.tick(&self.noise.tick(nothing))[0] * self.hat_level.tick(nothing)[0]
+            }
+            Playing::Sample { sample, next } => {
+                let frame = *sample.frames.get(*next)?;
+                *next += 1;
+                return Some(frame);
+            }
+        };
+        Some([mono, mono])
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+enum Stage {
+    #[default]
+    Attack,
+    Decay,
+    Release,
+}
+
+/// Straight lines between levels, one value per frame.
+#[derive(Debug, Clone, Default)]
+struct AdsrRamp {
+    stage: Stage,
+    level: f32,
+    sustain: f32,
+    /// Change per frame.
+    attack: f32,
+    decay: f32,
+    /// How many frames the release takes, from whatever level.
+    release_frames: f32,
+    release: f32,
+}
+
+impl AdsrRamp {
+    fn new(adsr: &Adsr, sample_rate: f32) -> Self {
+        let frames = |seconds: f32| (seconds.max(MIN_RAMP_SECONDS) * sample_rate).max(1.0);
+        Self {
+            stage: Stage::Attack,
+            level: 0.0,
+            sustain: adsr.sustain,
+            attack: 1.0 / frames(adsr.attack),
+            decay: (1.0 - adsr.sustain) / frames(adsr.decay),
+            release_frames: frames(adsr.release),
+            release: 0.0,
+        }
+    }
+
+    fn release(&mut self) {
+        self.stage = Stage::Release;
+        self.release = self.level / self.release_frames;
+    }
+
+    /// The first value is already above 0: the note sounds on its frame.
+    fn next(&mut self) -> Option<f32> {
+        match self.stage {
+            Stage::Attack => {
+                self.level += self.attack;
+                if self.level >= 1.0 {
+                    self.level = 1.0;
+                    self.stage = Stage::Decay;
+                }
+            }
+            Stage::Decay => self.level = (self.level - self.decay).max(self.sustain),
+            Stage::Release => {
+                self.level -= self.release;
+                if self.level <= 0.0 || self.release == 0.0 {
+                    return None;
+                }
+            }
+        }
+        Some(self.level)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_adsr_goes_through_its_levels() {
+        let adsr = Adsr {
+            attack: 0.01,
+            decay: 0.01,
+            sustain: 0.5,
+            release: 0.01,
+        };
+        let mut ramp = AdsrRamp::new(&adsr, 10_000.0);
+        let take = |ramp: &mut AdsrRamp, n: usize| {
+            let mut last = None;
+            for _ in 0..n {
+                last = ramp.next();
+            }
+            last
+        };
+        assert!((take(&mut ramp, 1).unwrap() - 0.01).abs() < 1e-4);
+        assert!((take(&mut ramp, 99).unwrap() - 1.0).abs() < 0.02);
+        assert!((take(&mut ramp, 102).unwrap() - 0.5).abs() < 1e-4);
+        ramp.release();
+        assert!((take(&mut ramp, 50).unwrap() - 0.25).abs() < 0.01);
+        assert_eq!(take(&mut ramp, 52), None);
+    }
+
+    #[test]
+    fn the_pool_never_overflows() {
+        let mut pool = VoicePool::new(48_000);
+        let mut out = [[0.0; 2]; 16];
+        for i in 0..1_000 {
+            pool.start(&Sound::Kick, 60, 1, [0.1; 2]);
+            assert_eq!(pool.sounding(), VOICES.min(i + 1));
+            if i % 10 == 0 {
+                pool.render(&mut out);
+            }
+        }
+    }
+}

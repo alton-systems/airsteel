@@ -5,7 +5,9 @@
 #![forbid(unsafe_code)]
 
 pub mod clock;
+pub mod engine;
 pub mod program;
 pub mod sample;
 pub mod score;
 pub mod sequencer;
+pub mod voice;
