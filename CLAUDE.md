@@ -1,0 +1,58 @@
+# CLAUDE.md — airsteel-engine
+
+Rules for whoever works in this repository, people or AI.
+
+The audio engine behind airsteel, a live-coded music package for
+[ae](https://github.com/alton-systems/ae). Ashilla (ae's Lisp) describes
+music and makes a score; this engine plays the score in time. It never
+depends on ae or Ashilla. The decisions, and why, are in
+`docs/decisions/0001-engine.md`: don't reopen one without discussing it.
+
+## Where things are
+
+```
+src/score.rs      # the score, from TOML or JSON; every limit is checked here
+src/program.rs    # a score made ready for the callback
+src/sample.rs     # WAV files, and who frees them
+src/clock.rs      # when each step starts, in exact fractions
+src/sequencer.rs  # transport and the swap at the bar; no sound, no clock
+src/voice.rs      # the voice pool; DSP from fundsp
+src/engine.rs     # sequencer + voices = frames
+src/link.rs       # the queues, and the audio callback
+src/device.rs     # cpal
+src/protocol.rs, serve.rs, play.rs, render.rs, main.rs   # the interface
+```
+
+## Real-time rules
+
+Whatever `Callback::fill` reaches (`link`, `engine`, `sequencer`,
+`clock`, `voice`), and the closures in `device.rs`:
+
+- Never allocates or frees, locks, or does I/O. No `println!`, no
+  `format!`, no dropping a `Box` or the last `Arc`. A program it is done
+  with goes back as a `Retired`. `tests/no_alloc.rs` enforces it: give it
+  whatever new thing the callback can do.
+- Counts time in frames, with integers. No floating point decides when
+  something starts (`tests/timing.rs`).
+- Never makes the output jump by itself (`tests/clicks.rs`).
+
+## Rules of work
+
+- Before each commit: `cargo fmt`, `cargo clippy --all-targets -- -D
+  warnings`, `cargo test`. With a new dependency, `cargo deny check` too.
+- Dependencies: MIT, Apache-2.0, BSD, ISC, Zlib or MPL-2.0 only
+  (`deny.toml`). Another licence is a decision for the author.
+- Never copy code from SuperCollider, TidalCycles, Strudel, Sonic Pi or
+  any other GPL or AGPL project, nor from ae, which is GPL. Study only.
+- Use fundsp for DSP it has. The core stays ours.
+- Every source file starts with `SPDX-License-Identifier: MPL-2.0`.
+- Small commits, signed off (`git commit -s`). Commit messages, code,
+  comments and docs in English.
+- A change to the score or the protocol changes `docs/score.md` or
+  `docs/protocol.md` in the same commit. The examples in both are tested.
+  What would break a client is a new protocol version.
+- A bug the fuzzer finds is committed with its regression file; new
+  abilities go into the fuzzer (`docs/fuzzing.md`).
+- Never build in `/tmp`, nor write large files there: on the author's
+  machine it is RAM. Use `target/`.
+- Simple, readable code over clever code. Nothing for a future step.
