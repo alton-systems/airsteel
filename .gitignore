@@ -1,0 +1,5 @@
+/target
+*.swp
+*.wav
+__pycache__/
+.claude/settings.local.json

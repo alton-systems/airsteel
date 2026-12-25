@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MPL-2.0
+# Which licences a dependency may have (docs/decisions/0001-engine.md).
+# `cargo deny check licenses` fails, here and in CI, on anything else.
+# Another licence is a decision to take, not a line to add.
+[graph]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+
+[licenses]
+version = 2
+unused-allowed-license = "allow"
+include-dev = true
+allow = [
+    "Apache-2.0",
+    "BSD-1-Clause",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Zlib",
+]
+# Only unicode-ident: "(MIT OR Apache-2.0) AND Unicode-3.0", for its
+# tables of Unicode characters. Every derive macro needs it, serde's and
+# fundsp's included. It runs in the compiler; none of it is in the engine.
+exceptions = [{ crate = "unicode-ident", allow = ["Unicode-3.0"] }]
+
+[advisories]
+ignore = []
