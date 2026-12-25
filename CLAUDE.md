@@ -20,6 +20,7 @@ src/voice.rs      # the voice pool; DSP from fundsp
 src/engine.rs     # sequencer + voices = frames
 src/link.rs       # the queues, and the audio callback
 src/device.rs     # cpal
+src/realtime.rs   # real-time priority for the audio thread
 src/protocol.rs, serve.rs, play.rs, render.rs, main.rs   # the interface
 ```
 
@@ -34,13 +35,17 @@ Whatever `Callback::fill` reaches (`link`, `engine`, `sequencer`,
   whatever new thing the callback can do.
 - Counts time in frames, with integers. No floating point decides when
   something starts (`tests/timing.rs`).
+- Never asks for its own priority: refused, the answer allocates. It says
+  which thread it is, and the thread that opened the device asks.
 - Never makes the output jump by itself (`tests/clicks.rs`).
 
 ## Rules of work
 
 - Before each commit: `cargo fmt`, `cargo clippy --all-targets -- -D
   warnings`, `cargo test`. With a new dependency, `cargo deny check` too.
-- Dependencies: MIT, Apache-2.0, BSD, ISC, Zlib or MPL-2.0 only
+  After a change to the callback or the device, `tests/soak.rs` by hand.
+- Dependencies: MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0, CC0-1.0 or
+  BSL-1.0 only
   (`deny.toml`). Another licence is a decision for the author.
 - Never copy code from SuperCollider, TidalCycles, Strudel, Sonic Pi or
   any other GPL or AGPL project, nor from ae, which is GPL. Study only.

@@ -50,9 +50,55 @@ on. Ctrl+C stops.
 | `serve` | speaks JSON on stdin and stdout ([`docs/protocol.md`](docs/protocol.md)) |
 | `render score.toml --bars 4 -o out.wav` | writes a WAV file, with no audio device; always the same one |
 
-`--buffer 128` asks the device for fewer frames at a time than the usual
-256: less latency, and less margin. On exit `play` tells the latency the
-device reported. `--rate 44100` changes `render`'s sample rate.
+`--rate 44100` changes `render`'s sample rate. On exit `play` tells the
+latency the device reported.
+
+### Latency
+
+`play` and `serve` ask the device for 256 frames at a time: enough for a
+score that plays by itself, where nobody feels the delay. To play live from
+a keyboard, use `--buffer 128`, or `--buffer 64` where the machine keeps up:
+less delay, and less time to spare. On a Nitro V15 with PipeWire, at 48 kHz
+and without real-time priority:
+
+| `--buffer` | Latency reported | A minute with every core busy |
+|---|---|---|
+| 64 | 4.4 ms | the sound stopped for good, and at rest too |
+| 128 | 8.4 ms | no xruns |
+| 256 | 16.3 ms | no xruns |
+
+What stopped at 64 was PipeWire's own thread for the speakers, which had no
+real-time priority either; `journalctl --user -u pipewire` shows it. The
+engine says when the device stops asking for sound. Start again with a
+bigger buffer, and it comes back.
+
+### Real-time priority
+
+The engine asks the system to run its audio thread before everything
+ordinary, so a busy machine doesn't make the sound late. `play` says in its
+first line whether it was given; `serve`, in `ready`. Refused, it plays all
+the same, with less margin.
+
+Arch refuses it by default. To allow it:
+
+```sh
+sudo pacman -S realtime-privileges
+sudo gpasswd -a "$USER" realtime
+```
+
+Then restart, since groups and limits are read at login. `ulimit -r` should
+no longer say 0. PipeWire may use the same permission for its own threads,
+which matters as much: the sound goes through them too.
+
+To see how it holds under load, a test plays in silence on the real device
+with every core busy, and counts the times the sound was late:
+
+```sh
+AIRSTEEL_SOAK_MINUTES=10 cargo test --release --test soak -- --ignored --nocapture
+```
+
+`AIRSTEEL_SOAK_BUFFER=64` changes the buffer, and `AIRSTEEL_SOAK_LOAD=0`
+leaves the machine at rest.
 
 ## Tests
 
