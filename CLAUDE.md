@@ -21,6 +21,7 @@ src/engine.rs     # sequencer + voices = frames
 src/link.rs       # the queues, and the audio callback
 src/device.rs     # cpal
 src/realtime.rs   # real-time priority for the audio thread
+src/pipewire.rs   # what we ask of PipeWire, and the sound card's rate
 src/protocol.rs, serve.rs, play.rs, render.rs, main.rs   # the interface
 ```
 
@@ -37,6 +38,8 @@ Whatever `Callback::fill` reaches (`link`, `engine`, `sequencer`,
   something starts (`tests/timing.rs`).
 - Never asks for its own priority: refused, the answer allocates. It says
   which thread it is, and the thread that opened the device asks.
+- Has no `unsafe`: `src/lib.rs` forbids it. The one use is in `main.rs`,
+  to set PipeWire's variable before there is a second thread.
 - Never makes the output jump by itself (`tests/clicks.rs`).
 
 ## Rules of work

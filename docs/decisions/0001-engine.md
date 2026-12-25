@@ -78,7 +78,8 @@ No code was taken from any of these.
 ## Left for later
 
 MIDI in and out, effects, the Ashilla side, the ae package, isolation in
-a sandbox.
+a sandbox, and cpal's JACK backend, which PipeWire serves too: JACK's
+clients work in the server's own blocks, with no bridge between.
 
 ## Amendment, 2026-12-25
 
@@ -102,3 +103,33 @@ alone for a day to keep to the list.
 
 **The usual buffer is 256 frames**, for `play` and `serve`. Playing live
 from a keyboard wants 128 or 64; the README says so.
+
+## Amendment, 2026-12-25: PipeWire's quantum
+
+With a buffer of 64 frames the sound could stop for good, even with
+real-time priority. It is PipeWire's speaker sink that stops (`snd_pcm_avail
+after recover: Broken pipe` in its log, with the `sof-hda-dsp` driver), and
+the engine is no longer asked for sound.
+
+**The engine asks for a latency that matches its buffer**, with
+`PIPEWIRE_LATENCY`. **`--force-quantum` sets PipeWire's quantum**, with
+`PIPEWIRE_QUANTUM`, and is off by default since it changes it for every
+program.
+
+What was measured, at 64 frames with every core busy:
+
+| Opened | Nothing | `PIPEWIRE_LATENCY` | `PIPEWIRE_QUANTUM` |
+|---|---|---|---|
+| right after playing at 256 | stopped 5 of 5 | 9 of 9 | 2 of 8 |
+| after a pause | not tried apart | 0 of 5 | 0 of 6 |
+
+- `PIPEWIRE_LATENCY` changes nothing by itself: the ALSA bridge already
+  asks for the same, from the buffer's size. It is set all the same to say
+  what we want without counting on that.
+- What sets it off is a change of quantum with the speakers running. Forcing
+  the quantum makes it rarer, and doesn't cure it.
+- So the cause is likely below the engine, in the sink. PipeWire gives this
+  card 24 frames of headroom (`api.alsa.headroom`). More may help; it is a
+  setting of the system, and hasn't been tried.
+- The variables are read when the device opens, so `main` sets them first,
+  before there is a second thread.

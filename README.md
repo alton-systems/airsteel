@@ -57,20 +57,34 @@ latency the device reported.
 
 `play` and `serve` ask the device for 256 frames at a time: enough for a
 score that plays by itself, where nobody feels the delay. To play live from
-a keyboard, use `--buffer 128`, or `--buffer 64` where the machine keeps up:
-less delay, and less time to spare. On a Nitro V15 with PipeWire, at 48 kHz
-and without real-time priority:
+a keyboard, use `--buffer 128`: less delay, and less time to spare. 64 is
+less still, but read on.
 
-| `--buffer` | Latency reported | A minute with every core busy |
-|---|---|---|
-| 64 | 4.4 ms | the sound stopped for good, and at rest too |
-| 128 | 8.4 ms | no xruns |
-| 256 | 16.3 ms | no xruns |
+With PipeWire, the engine asks for a delay that matches its buffer
+(`PIPEWIRE_LATENCY`). That is a wish, weighed with those of other programs.
+`--force-quantum` sets the size of PipeWire's blocks instead
+(`PIPEWIRE_QUANTUM`): **it changes them, and the rate, for every program
+while the engine runs**, which costs them processor time. Either variable,
+if you set it yourself, is left as it is. `play` says in its first line what
+was asked, and whether the sound card runs at the engine's rate.
 
-What stopped at 64 was PipeWire's own thread for the speakers, which had no
-real-time priority either; `journalctl --user -u pipewire` shows it. The
-engine says when the device stops asking for sound. Start again with a
-bigger buffer, and it comes back.
+On a Nitro V15 at 48 kHz, with real-time priority and every core busy:
+
+| `--buffer` | Latency reported | Soak | Xruns |
+|---|---|---|---|
+| 64 | 4.4 ms | 1 min | 0 |
+| 64 `--force-quantum` | 4.4 ms, 5.7 at worst | 2 min, twice | 0 |
+| 128 | 8.4 ms | 2 min | 0 |
+| 128 `--force-quantum` | 8.4 ms | 1 min | 0 |
+| 256 | 16.4 ms | 1 min | 0 |
+
+**64 can still go silent there.** If something played at another buffer
+size a moment before, PipeWire has to change its blocks with the speakers
+running, and their driver may get stuck. Opened at 64 right after playing at
+256, the sound stopped within seconds 9 times in 9. With `--force-quantum`
+it stopped 2 times in 8, some 20 seconds in. The engine says when the device
+stops asking for sound; wait some seconds and start it again. 128 never did
+it.
 
 ### Real-time priority
 
@@ -97,8 +111,9 @@ with every core busy, and counts the times the sound was late:
 AIRSTEEL_SOAK_MINUTES=10 cargo test --release --test soak -- --ignored --nocapture
 ```
 
-`AIRSTEEL_SOAK_BUFFER=64` changes the buffer, and `AIRSTEEL_SOAK_LOAD=0`
-leaves the machine at rest.
+`AIRSTEEL_SOAK_BUFFER=64` changes the buffer, `AIRSTEEL_SOAK_LOAD=0` leaves
+the machine at rest, and `AIRSTEEL_SOAK_FORCE_QUANTUM=1` adds
+`--force-quantum`.
 
 ## Tests
 
