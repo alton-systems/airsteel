@@ -6,6 +6,7 @@
 
 pub mod clock;
 pub mod engine;
+pub mod link;
 pub mod program;
 pub mod sample;
 pub mod score;
