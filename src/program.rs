@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: MPL-2.0
+//! A score made ready for the audio callback: samples loaded, pitches
+//! turned into frequencies, nothing left that needs memory or a file.
+
+use std::sync::Arc;
+
+use crate::clock::StepLength;
+use crate::sample::{Sample, SampleBank};
+use crate::score::{Adsr, Instrument, Note, Score, Tempo, Wave};
+
+#[derive(Debug)]
+pub struct Program {
+    pub tempo: Tempo,
+    pub steps_per_bar: u32,
+    beats_per_bar: u32,
+    pub tracks: Vec<ProgramTrack>,
+}
+
+#[derive(Debug)]
+pub struct ProgramTrack {
+    pub sound: Sound,
+    pub left: f32,
+    pub right: f32,
+    pattern_steps: u32,
+    notes: Vec<Note>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Sound {
+    Synth { wave: Wave, envelope: Adsr },
+    Kick,
+    Snare,
+    Hat,
+    Sample(Arc<Sample>),
+}
+
+impl Program {
+    /// Reads the samples through `bank`, so it may take a while: never
+    /// from the audio callback.
+    pub fn new(score: &Score, bank: &mut SampleBank) -> Result<Self, String> {
+        let tracks = score
+            .tracks
+            .iter()
+            .map(|track| {
+                let sound = match &track.instrument {
+                    Instrument::Synth { wave, envelope } => Sound::Synth {
+                        wave: *wave,
+                        envelope: *envelope,
+                    },
+                    Instrument::Kick => Sound::Kick,
+                    Instrument::Snare => Sound::Snare,
+                    Instrument::Hat => Sound::Hat,
+                    Instrument::Sample { file } => Sound::Sample(bank.load(file)?),
+                };
+                // Constant power: as loud wherever it is panned.
+                let angle = (track.pan + 1.0) * std::f32::consts::FRAC_PI_4;
+                Ok(ProgramTrack {
+                    sound,
+                    left: track.gain * angle.cos(),
+                    right: track.gain * angle.sin(),
+                    pattern_steps: track.pattern_steps,
+                    notes: track.notes.clone(),
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Self {
+            tempo: score.tempo,
+            steps_per_bar: score.steps_per_bar,
+            beats_per_bar: score.beats_per_bar,
+            tracks,
+        })
+    }
+
+    pub fn step_length(&self, sample_rate: u32) -> StepLength {
+        StepLength::new(
+            sample_rate,
+            self.tempo,
+            self.beats_per_bar,
+            self.steps_per_bar,
+        )
+    }
+}
+
+impl ProgramTrack {
+    /// The notes starting at a step counted from bar 0.
+    pub fn notes_at(&self, step: u64) -> &[Note] {
+        let step = (step % u64::from(self.pattern_steps)) as u32;
+        let start = self.notes.partition_point(|n| n.step < step);
+        let end = start + self.notes[start..].partition_point(|n| n.step == step);
+        &self.notes[start..end]
+    }
+}

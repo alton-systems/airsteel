@@ -5,4 +5,6 @@
 #![forbid(unsafe_code)]
 
 pub mod clock;
+pub mod program;
+pub mod sample;
 pub mod score;
