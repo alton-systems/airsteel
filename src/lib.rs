@@ -11,6 +11,7 @@ pub mod link;
 pub mod play;
 pub mod program;
 pub mod protocol;
+pub mod realtime;
 pub mod render;
 pub mod sample;
 pub mod score;

@@ -80,6 +80,7 @@ pub fn serve(buffer: Option<u32>) -> Result<(), String> {
     say(Reply::Ready {
         sample_rate: output.sample_rate,
         buffer: output.buffer,
+        realtime: output.realtime,
     })?;
 
     let lines = read_stdin();

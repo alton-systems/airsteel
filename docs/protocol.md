@@ -6,7 +6,8 @@ stdout. stderr is for people, and may say anything.
 
 Every message has `"v"`, the protocol's version, now 1. A request with
 another version, or none, is refused with an `error`. A version changes
-when a program written for the old one would break.
+when a program written for the old one would break. A new field in a
+reply doesn't: ignore the ones you don't know.
 
 ## Requests
 
@@ -32,7 +33,7 @@ There is no reply to a request that worked.
 ## Replies
 
 ```json
-{"v":1,"type":"ready","sample_rate":48000,"buffer":256}
+{"v":1,"type":"ready","sample_rate":48000,"buffer":256,"realtime":true}
 {"v":1,"type":"bar","bar":1}
 {"v":1,"type":"error","message":"no score loaded yet"}
 {"v":1,"type":"xrun","count":1}
@@ -40,9 +41,9 @@ There is no reply to a request that worked.
 
 | Type | When |
 |---|---|
-| `ready` | Once, first: the device is open. With its sample rate, and how many frames it asks for at a time. |
+| `ready` | Once, first: the device is open. With its sample rate, and how many frames it asks for at a time (`buffer`), and whether the system gave the audio thread real-time priority (`realtime`). Without it the engine works the same, but a busy machine can make it late. |
 | `bar` | A bar started, counting from 1 at each `play`. It is sent when the bar is computed, a little before it is heard: the device's latency. |
-| `error` | A request was refused, or the device had a problem. A refused request changes nothing: what was playing plays on. |
+| `error` | A request was refused, or the device had a problem, such as no longer asking for sound. A refused request changes nothing: what was playing plays on. |
 | `xrun` | The device ran out of sound, `count` times since the last one. There was a gap, and the engine goes on. |
 
 `message` is for people to read; don't take it apart.

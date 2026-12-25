@@ -23,10 +23,20 @@ pub enum Request {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Reply {
-    Ready { sample_rate: u32, buffer: u32 },
-    Bar { bar: u64 },
-    Error { message: String },
-    Xrun { count: u32 },
+    Ready {
+        sample_rate: u32,
+        buffer: u32,
+        realtime: bool,
+    },
+    Bar {
+        bar: u64,
+    },
+    Error {
+        message: String,
+    },
+    Xrun {
+        count: u32,
+    },
 }
 
 #[derive(Deserialize)]

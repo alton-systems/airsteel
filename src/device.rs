@@ -3,14 +3,17 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, OutputCallbackInfo, SampleFormat, SupportedBufferSize};
 use rtrb::{Consumer, RingBuffer};
 
 use crate::link::{Controller, link};
+use crate::realtime::AudioThread;
 
-/// Frames per callback, when the device lets us choose.
+/// Frames per callback, when the device lets us choose. Enough for a score
+/// that plays by itself; the README says when to ask for fewer.
 pub const DEFAULT_BUFFER: u32 = 256;
 
 pub struct Output {
@@ -18,13 +21,17 @@ pub struct Output {
     pub sample_rate: u32,
     /// Frames per callback.
     pub buffer: u32,
+    /// Whether the audio thread has real-time priority.
+    pub realtime: bool,
     meters: Arc<Meters>,
     faults: Consumer<ErrorKind>,
+    pulse: Pulse,
 }
 
 /// Written by the audio thread, so nothing but atomics.
 #[derive(Default)]
 struct Meters {
+    callbacks: AtomicU32,
     xruns: AtomicU32,
     latency_us: AtomicU32,
     worst_latency_us: AtomicU32,
@@ -55,6 +62,7 @@ pub fn open(buffer: Option<u32>) -> Result<(Output, Controller), String> {
     let (controller, mut callback) = link(sample_rate);
     let meters = Arc::new(Meters::default());
     let (mut faults_in, faults) = RingBuffer::new(16);
+    let (mut thread_in, mut thread) = RingBuffer::new(1);
 
     // cpal calls this one from the audio thread too.
     let on_error = {
@@ -70,6 +78,7 @@ pub fn open(buffer: Option<u32>) -> Result<(Output, Controller), String> {
     let measure = {
         let meters = meters.clone();
         move |info: &OutputCallbackInfo| {
+            meters.callbacks.fetch_add(1, Ordering::Relaxed);
             let time = info.timestamp();
             let latency = time.playback.saturating_duration_since(time.callback);
             let us = u32::try_from(latency.as_micros()).unwrap_or(u32::MAX);
@@ -77,11 +86,21 @@ pub fn open(buffer: Option<u32>) -> Result<(Output, Controller), String> {
             meters.worst_latency_us.fetch_max(us, Ordering::Relaxed);
         }
     };
+    let mut introduced = false;
+    let mut introduce = move || {
+        if !introduced {
+            introduced = true;
+            if let Some(thread) = AudioThread::current() {
+                let _ = thread_in.push(thread);
+            }
+        }
+    };
     macro_rules! build {
         ($sample:ty) => {
             device.build_output_stream(
                 config,
                 move |out: &mut [$sample], info: &OutputCallbackInfo| {
+                    introduce();
                     measure(info);
                     callback.fill(out, channels);
                 },
@@ -101,14 +120,61 @@ pub fn open(buffer: Option<u32>) -> Result<(Output, Controller), String> {
         .play()
         .map_err(|e| format!("the audio device: {e}"))?;
     let buffer = stream.buffer_size().unwrap_or(0);
+    // The first callback comes within a few buffers. If it takes longer,
+    // something else is wrong, and it isn't worth waiting for.
+    let mut realtime = false;
+    for _ in 0..500 {
+        if let Ok(thread) = thread.pop() {
+            realtime = thread.promote(buffer, sample_rate);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let output = Output {
         _stream: stream,
         sample_rate,
         buffer,
+        realtime,
         meters,
         faults,
+        pulse: Pulse::new(Instant::now()),
     };
     Ok((output, controller))
+}
+
+/// How long without a callback means that the device has stopped.
+const QUIET: Duration = Duration::from_secs(1);
+
+/// Notices a device that stops asking for sound. A sound server can get
+/// stuck without an error, and then there is only silence.
+struct Pulse {
+    callbacks: u32,
+    changed: Instant,
+    told: bool,
+}
+
+impl Pulse {
+    fn new(now: Instant) -> Self {
+        Self {
+            callbacks: 0,
+            changed: now,
+            told: false,
+        }
+    }
+
+    /// Whether it has just been found stopped: once, until it goes on.
+    fn stopped(&mut self, callbacks: u32, now: Instant) -> bool {
+        if callbacks != self.callbacks {
+            *self = Self {
+                callbacks,
+                ..Self::new(now)
+            };
+            return false;
+        }
+        let stopped = !self.told && now - self.changed > QUIET;
+        self.told |= stopped;
+        stopped
+    }
 }
 
 /// What went wrong with the device, and whether it can go on.
@@ -124,6 +190,17 @@ impl Output {
     }
 
     pub fn next_fault(&mut self) -> Option<Fault> {
+        let callbacks = self.meters.callbacks.load(Ordering::Relaxed);
+        if self.pulse.stopped(callbacks, Instant::now()) {
+            return Some(Fault {
+                message: format!(
+                    "the audio device stopped asking for sound; with {} frames a buffer, \
+                     more may help",
+                    self.buffer
+                ),
+                fatal: false,
+            });
+        }
         let kind = self.faults.pop().ok()?;
         Some(Fault {
             message: format!("the audio device: {}", cpal::Error::new(kind)),
@@ -144,5 +221,24 @@ impl Output {
             ms(&self.meters.latency_us),
             ms(&self.meters.worst_latency_us),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_device_that_stops_is_told_once() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut pulse = Pulse::new(start);
+        assert!(!pulse.stopped(5, at(900)));
+        assert!(!pulse.stopped(5, at(1_800)));
+        assert!(pulse.stopped(5, at(2_000)));
+        assert!(!pulse.stopped(5, at(9_000)));
+        // It goes on, and stops again.
+        assert!(!pulse.stopped(6, at(9_100)));
+        assert!(pulse.stopped(6, at(10_200)));
     }
 }

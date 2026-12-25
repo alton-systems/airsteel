@@ -42,6 +42,7 @@ fn the_messages_in_the_docs_are_good() {
         Reply::Ready {
             sample_rate: 48_000,
             buffer: 256,
+            realtime: true,
         },
         Reply::Bar { bar: 1 },
         Reply::Error {

@@ -43,6 +43,7 @@ time for a sound card, and an editor shouldn't stop because of one.
 | `hound` | WAV files, read and written | Apache-2.0 |
 | `serde`, `toml`, `serde_json` | the score and the protocol | MIT or Apache-2.0 |
 | `notify` | knowing that the score's file changed | CC0-1.0 |
+| `audio_thread_priority` | real-time priority for the audio thread | MPL-2.0 |
 | `signal-hook` | fading out on Ctrl+C | MIT or Apache-2.0 |
 | `assert_no_alloc` | the test of decision 4 | BSD-1-Clause |
 
@@ -85,3 +86,19 @@ a sandbox.
 are permissive and compatible with MPL-2.0. They come with `notify`
 (CC0-1.0) and its `xxhash-rust` (BSL-1.0). The engine had used `inotify`
 alone for a day to keep to the list.
+
+**The audio thread asks for real-time priority**, with
+`audio_thread_priority`, and plays on without it if refused.
+
+- Not through cpal's `realtime` feature: it leaves out devices that lead to
+  a sound server, and with PipeWire every one does.
+- Not through RTKit: `audio_thread_priority` can ask it over D-Bus, but
+  then doesn't use what `realtime-privileges` allows, needs libdbus, and
+  limits the thread's time to one buffer, past which the system kills the
+  process. Without its `dbus` feature it asks the kernel, which looks at the
+  user's own limits.
+- The thread that opened the device asks, not the audio thread, since the
+  answer to a refusal allocates.
+
+**The usual buffer is 256 frames**, for `play` and `serve`. Playing live
+from a keyboard wants 128 or 64; the README says so.

@@ -4,6 +4,7 @@
 
 mod common;
 
+use airsteel_engine::realtime::AudioThread;
 use airsteel_engine::score::Tempo;
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use common::{Rig, wav};
@@ -90,6 +91,12 @@ fn nor_with_other_devices() {
         }
     });
     assert!(mono.iter().any(|s| *s != 0) && quad.iter().any(|s| *s != 0));
+}
+
+/// What `device.rs` does in its first callback.
+#[test]
+fn nor_does_the_audio_thread_saying_who_it_is() {
+    assert!(assert_no_alloc(AudioThread::current).is_some());
 }
 
 /// The check itself works: one allocation and the process is gone.

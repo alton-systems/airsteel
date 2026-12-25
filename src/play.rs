@@ -34,10 +34,11 @@ pub fn play(path: &Path, buffer: Option<u32>) -> Result<(), String> {
     controller.load(program).map_err(|e| e.to_string())?;
     controller.play().map_err(|e| e.to_string())?;
     eprintln!(
-        "playing {} at {} Hz, {} frames a buffer; Ctrl+C stops",
+        "playing {} at {} Hz, {} frames a buffer, {} real-time priority; Ctrl+C stops",
         path.display(),
         output.sample_rate,
-        output.buffer
+        output.buffer,
+        if output.realtime { "with" } else { "without" }
     );
 
     let mut xruns = 0;
