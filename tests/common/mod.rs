@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use airsteel_engine::engine::Happening;
 use airsteel_engine::link::{Callback, Controller, link};
@@ -93,6 +94,9 @@ pub fn tmp() -> PathBuf {
 }
 
 /// Writes a mono WAV file for a score to name, and gives its name.
+///
+/// Tests that run at once may write the same file, so it is put in place
+/// whole: nobody reads half of one.
 pub fn wav(name: &str, rate: u32, samples: &[f32]) -> String {
     let spec = hound::WavSpec {
         channels: 1,
@@ -100,11 +104,15 @@ pub fn wav(name: &str, rate: u32, samples: &[f32]) -> String {
         bits_per_sample: 32,
         sample_format: hound::SampleFormat::Float,
     };
-    let mut writer = hound::WavWriter::create(tmp().join(name), spec).unwrap();
+    static FILES: AtomicU32 = AtomicU32::new(0);
+    let file = FILES.fetch_add(1, Ordering::Relaxed);
+    let partial = tmp().join(format!("{name}.{}-{file}", std::process::id()));
+    let mut writer = hound::WavWriter::create(&partial, spec).unwrap();
     for sample in samples {
         writer.write_sample(*sample).unwrap();
     }
     writer.finalize().unwrap();
+    std::fs::rename(partial, tmp().join(name)).unwrap();
     name.to_owned()
 }
 
