@@ -1,0 +1,448 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The score: what to play, as plain data (`docs/score.md`).
+//!
+//! The same shape is read from TOML (a file) and from JSON (the
+//! protocol). Whatever gets past [`Score::from_toml`] or
+//! [`Score::from_json`] is valid: every limit is checked here, so the rest
+//! of the engine never meets a bad score.
+
+use serde::Deserialize;
+
+pub const MAX_SCORE_BYTES: usize = 1024 * 1024;
+pub const MAX_TRACKS: usize = 64;
+pub const MAX_STEPS_PER_BAR: u32 = 64;
+pub const MAX_BEATS_PER_BAR: u32 = 16;
+pub const MAX_BARS_PER_PATTERN: u32 = 64;
+pub const MAX_CHORD: usize = 8;
+pub const MIN_TEMPO: f64 = 20.0;
+pub const MAX_TEMPO: f64 = 400.0;
+pub const MAX_GAIN: f64 = 2.0;
+pub const MAX_ENVELOPE_SECONDS: f64 = 10.0;
+
+/// A tempo in thousandths of a BPM. An integer, so that the clock's
+/// arithmetic is exact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tempo(u32);
+
+impl Tempo {
+    pub fn from_bpm(bpm: f64) -> Result<Self, String> {
+        // Written so that NaN, which TOML can spell, is refused too.
+        if !(MIN_TEMPO..=MAX_TEMPO).contains(&bpm) {
+            return Err(format!(
+                "tempo must be between {MIN_TEMPO} and {MAX_TEMPO} BPM, not {bpm}"
+            ));
+        }
+        Ok(Self((bpm * 1000.0).round() as u32))
+    }
+
+    pub fn milli_bpm(self) -> u32 {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Score {
+    pub tempo: Tempo,
+    pub steps_per_bar: u32,
+    pub beats_per_bar: u32,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Track {
+    pub instrument: Instrument,
+    pub gain: f32,
+    /// -1 is left, 0 the centre, 1 right.
+    pub pan: f32,
+    /// How many steps before the pattern repeats: whole bars.
+    pub pattern_steps: u32,
+    /// In order of `step`.
+    pub notes: Vec<Note>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Note {
+    pub step: u32,
+    /// A MIDI number; drums and samples ignore it.
+    pub pitch: u8,
+    /// In steps, at least 1; drums and samples ignore it.
+    pub length: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Instrument {
+    Synth { wave: Wave, envelope: Adsr },
+    Kick,
+    Snare,
+    Hat,
+    Sample { file: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Wave {
+    Sine,
+    Saw,
+    Square,
+}
+
+/// Times in seconds, sustain a level from 0 to 1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Adsr {
+    pub attack: f32,
+    pub decay: f32,
+    pub sustain: f32,
+    pub release: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawScore {
+    tempo: f64,
+    steps_per_bar: u32,
+    beats_per_bar: Option<u32>,
+    #[serde(default, rename = "track")]
+    tracks: Vec<RawTrack>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTrack {
+    name: Option<String>,
+    instrument: RawInstrument,
+    gain: Option<f64>,
+    pan: Option<f64>,
+    steps: Option<String>,
+    notes: Option<String>,
+    wave: Option<Wave>,
+    attack: Option<f64>,
+    decay: Option<f64>,
+    sustain: Option<f64>,
+    release: Option<f64>,
+    file: Option<String>,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum RawInstrument {
+    Synth,
+    Kick,
+    Snare,
+    Hat,
+    Sample,
+}
+
+impl Score {
+    pub fn from_toml(text: &str) -> Result<Self, String> {
+        if text.len() > MAX_SCORE_BYTES {
+            return Err(format!("the score is over {MAX_SCORE_BYTES} bytes"));
+        }
+        let raw: RawScore = toml::from_str(text).map_err(|e| e.to_string().trim().to_owned())?;
+        raw.check()
+    }
+
+    pub fn from_json(value: serde_json::Value) -> Result<Self, String> {
+        let raw: RawScore = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        raw.check()
+    }
+}
+
+impl RawScore {
+    fn check(self) -> Result<Score, String> {
+        let tempo = Tempo::from_bpm(self.tempo)?;
+        let steps_per_bar = self.steps_per_bar;
+        if !(1..=MAX_STEPS_PER_BAR).contains(&steps_per_bar) {
+            return Err(format!(
+                "steps_per_bar must be between 1 and {MAX_STEPS_PER_BAR}, not {steps_per_bar}"
+            ));
+        }
+        let beats_per_bar = self.beats_per_bar.unwrap_or(4);
+        if !(1..=MAX_BEATS_PER_BAR).contains(&beats_per_bar) {
+            return Err(format!(
+                "beats_per_bar must be between 1 and {MAX_BEATS_PER_BAR}, not {beats_per_bar}"
+            ));
+        }
+        if self.tracks.len() > MAX_TRACKS {
+            return Err(format!(
+                "{} tracks, but at most {MAX_TRACKS} fit",
+                self.tracks.len()
+            ));
+        }
+        let tracks = self
+            .tracks
+            .into_iter()
+            .enumerate()
+            .map(|(i, raw)| {
+                let label = match &raw.name {
+                    Some(name) => format!("track {} ({name})", i + 1),
+                    None => format!("track {}", i + 1),
+                };
+                raw.check(steps_per_bar)
+                    .map_err(|e| format!("{label}: {e}"))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Score {
+            tempo,
+            steps_per_bar,
+            beats_per_bar,
+            tracks,
+        })
+    }
+}
+
+impl RawTrack {
+    fn check(self, steps_per_bar: u32) -> Result<Track, String> {
+        let is_synth = self.instrument == RawInstrument::Synth;
+        // A field that does nothing here is a mistake worth telling.
+        for (name, given, belongs) in [
+            ("notes", self.notes.is_some(), is_synth),
+            ("steps", self.steps.is_some(), !is_synth),
+            ("wave", self.wave.is_some(), is_synth),
+            ("attack", self.attack.is_some(), is_synth),
+            ("decay", self.decay.is_some(), is_synth),
+            ("sustain", self.sustain.is_some(), is_synth),
+            ("release", self.release.is_some(), is_synth),
+            (
+                "file",
+                self.file.is_some(),
+                self.instrument == RawInstrument::Sample,
+            ),
+        ] {
+            if given && !belongs {
+                return Err(format!("`{name}` doesn't apply to this instrument"));
+            }
+        }
+
+        let (notes, pattern_steps) = if is_synth {
+            parse_notes(&self.notes.ok_or("a synth needs `notes`")?)?
+        } else {
+            parse_steps(&self.steps.ok_or("this instrument needs `steps`")?)?
+        };
+        if pattern_steps == 0 {
+            return Err("the pattern is empty".into());
+        }
+        if !pattern_steps.is_multiple_of(steps_per_bar) {
+            return Err(format!(
+                "the pattern has {pattern_steps} steps, not a whole number of bars of {steps_per_bar}"
+            ));
+        }
+        if pattern_steps / steps_per_bar > MAX_BARS_PER_PATTERN {
+            return Err(format!(
+                "the pattern is over {MAX_BARS_PER_PATTERN} bars long"
+            ));
+        }
+
+        let seconds = |name: &str, value: Option<f64>, default: f64| {
+            within(name, value.unwrap_or(default), 0.0, MAX_ENVELOPE_SECONDS)
+        };
+        let instrument = match self.instrument {
+            RawInstrument::Synth => Instrument::Synth {
+                wave: self.wave.unwrap_or(Wave::Saw),
+                envelope: Adsr {
+                    attack: seconds("attack", self.attack, 0.005)?,
+                    decay: seconds("decay", self.decay, 0.1)?,
+                    sustain: within("sustain", self.sustain.unwrap_or(0.7), 0.0, 1.0)?,
+                    release: seconds("release", self.release, 0.1)?,
+                },
+            },
+            RawInstrument::Kick => Instrument::Kick,
+            RawInstrument::Snare => Instrument::Snare,
+            RawInstrument::Hat => Instrument::Hat,
+            RawInstrument::Sample => Instrument::Sample {
+                file: self.file.ok_or("a sample needs `file`")?,
+            },
+        };
+        Ok(Track {
+            instrument,
+            gain: within("gain", self.gain.unwrap_or(0.5), 0.0, MAX_GAIN)?,
+            pan: within("pan", self.pan.unwrap_or(0.0), -1.0, 1.0)?,
+            pattern_steps,
+            notes,
+        })
+    }
+}
+
+fn within(name: &str, value: f64, min: f64, max: f64) -> Result<f32, String> {
+    if (min..=max).contains(&value) {
+        Ok(value as f32)
+    } else {
+        Err(format!(
+            "`{name}` must be between {min} and {max}, not {value}"
+        ))
+    }
+}
+
+/// `x` is a hit and `.` a rest, one step each. Spaces are only for the eye.
+fn parse_steps(text: &str) -> Result<(Vec<Note>, u32), String> {
+    let mut notes = Vec::new();
+    let mut step = 0u32;
+    for c in text.chars().filter(|c| !c.is_whitespace()) {
+        match c {
+            'x' => notes.push(Note {
+                step,
+                pitch: 60,
+                length: 1,
+            }),
+            '.' => {}
+            _ => {
+                return Err(format!(
+                    "{c:?} at step {}: a step is `x` or `.`",
+                    u64::from(step) + 1
+                ));
+            }
+        }
+        step += 1;
+    }
+    Ok((notes, step))
+}
+
+/// Words one after the other: `36` (one step), `36:4` (four steps),
+/// `60+64+67:4` (a chord), `.` (a rest), `.:4` (a longer one).
+fn parse_notes(text: &str) -> Result<(Vec<Note>, u32), String> {
+    let longest = MAX_BARS_PER_PATTERN * MAX_STEPS_PER_BAR;
+    let mut notes: Vec<Note> = Vec::new();
+    let mut step = 0u32;
+    for word in text.split_whitespace() {
+        let bad = |what: &str| format!("{word:?}: {what}");
+        let (pitches, length) = match word.split_once(':') {
+            Some((pitches, length)) => (
+                pitches,
+                number(length)
+                    .filter(|n| (1..=longest).contains(n))
+                    .ok_or_else(|| bad(&format!("the length must be 1 to {longest} steps")))?,
+            ),
+            None => (word, 1),
+        };
+        if pitches != "." {
+            let chord_start = notes.len();
+            for pitch in pitches.split('+') {
+                let pitch = number(pitch)
+                    .and_then(|n| u8::try_from(n).ok())
+                    .filter(|n| *n <= 127)
+                    .ok_or_else(|| bad("a note is a MIDI number from 0 to 127, or `.`"))?;
+                if notes[chord_start..].iter().any(|n| n.pitch == pitch) {
+                    return Err(bad("the same note twice in a chord"));
+                }
+                if notes.len() - chord_start == MAX_CHORD {
+                    return Err(bad(&format!("a chord has at most {MAX_CHORD} notes")));
+                }
+                notes.push(Note {
+                    step,
+                    pitch,
+                    length,
+                });
+            }
+        }
+        step += length;
+        if step > longest {
+            return Err(format!("the pattern is over {longest} steps long"));
+        }
+    }
+    Ok((notes, step))
+}
+
+/// Digits only: `str::parse` would also take a `+`.
+fn number(text: &str) -> Option<u32> {
+    if text.bytes().all(|b| b.is_ascii_digit()) {
+        text.parse().ok()
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note(step: u32, pitch: u8, length: u32) -> Note {
+        Note {
+            step,
+            pitch,
+            length,
+        }
+    }
+
+    fn error(text: &str) -> String {
+        Score::from_toml(text).unwrap_err()
+    }
+
+    #[test]
+    fn a_step_grid_ignores_spaces() {
+        let (notes, steps) = parse_steps("x..x x.\n.").unwrap();
+        assert_eq!(steps, 7);
+        let hits: Vec<u32> = notes.iter().map(|n| n.step).collect();
+        assert_eq!(hits, [0, 3, 4]);
+    }
+
+    #[test]
+    fn notes_follow_one_another() {
+        let (notes, steps) = parse_notes("36:2 . 60+64+67:4 .:2 40").unwrap();
+        assert_eq!(steps, 10);
+        assert_eq!(
+            notes,
+            [
+                note(0, 36, 2),
+                note(3, 60, 4),
+                note(3, 64, 4),
+                note(3, 67, 4),
+                note(9, 40, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn bad_notes_are_refused() {
+        for text in [
+            "128",
+            "36:0",
+            "36:",
+            ":3",
+            "x",
+            "36:-1",
+            "+36",
+            "36+36",
+            "36:99999999999",
+            "-1",
+            "1+2+3+4+5+6+7+8+9",
+        ] {
+            assert!(parse_notes(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn errors_say_which_track_and_what() {
+        let track =
+            |body: &str| format!("tempo = 120\nsteps_per_bar = 4\n[[track]]\nname = \"a\"\n{body}");
+        let e = error(&track("instrument = \"kick\"\nsteps = \"x..\""));
+        assert!(e.contains("track 1 (a)") && e.contains("3 steps"), "{e}");
+        let e = error(&track(
+            "instrument = \"kick\"\nsteps = \"x...\"\nwave = \"saw\"",
+        ));
+        assert!(e.contains("`wave`"), "{e}");
+        let e = error(&track("instrument = \"synth\"\nsteps = \"x...\""));
+        assert!(e.contains("`steps`"), "{e}");
+        let e = error(&track("instrument = \"kick\"\nsteps = \"x...\"\npan = nan"));
+        assert!(e.contains("`pan`"), "{e}");
+        let e = error(&track("instrument = \"kick\"\nsteps = \"x...\"\npam = 0"));
+        assert!(e.contains("pam"), "{e}");
+    }
+
+    #[test]
+    fn the_tempo_has_limits() {
+        for bpm in ["nan", "inf", "-120", "0", "19.9", "400.1"] {
+            let e = error(&format!("tempo = {bpm}\nsteps_per_bar = 4"));
+            assert!(e.contains("tempo"), "{e}");
+        }
+    }
+
+    #[test]
+    fn toml_and_json_read_the_same() {
+        let toml = "tempo = 90.5\nsteps_per_bar = 2\n\
+                    [[track]]\ninstrument = \"hat\"\nsteps = \"x.\"";
+        let json = serde_json::json!({
+            "tempo": 90.5, "steps_per_bar": 2,
+            "track": [{ "instrument": "hat", "steps": "x." }]
+        });
+        assert_eq!(Score::from_toml(toml), Score::from_json(json));
+    }
+}
