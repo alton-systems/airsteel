@@ -1,0 +1,24 @@
+:root {
+  color-scheme: dark;
+  --bg: #0a0f14;
+  --panel: #0f1419;
+  --line: #26323c;
+  --fg: #d6e4ea;
+  --dim: #8a9ba6;
+  --accent: #2dd4bf;
+  --agent: #d49a4a;
+  --live: #86efac;
+  --attention: #a78bfa;
+  --mono: "JetBrainsMono Nerd Font", monospace;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--fg);
+  font: 12px var(--mono);
+  user-select: none;
+}
