@@ -77,7 +77,7 @@ def cents(semitones):
 
 
 def melody(args):
-    from . import key, melody
+    from . import analysis, key, melody
 
     try:
         asked = "free" if args.key == "free" else args.key and key.parse(args.key)
@@ -92,7 +92,8 @@ def melody(args):
         melody.about_the_key(take),
         *melody.about_the_notes(take, grid),
     ]
-    return text, "\n".join(lines)
+    beside = analysis.write(take, grid, args.audio, args.output, output.seal(text)[1])
+    return [text, beside], "\n".join(lines)
 
 
 def beat(args):
@@ -103,7 +104,7 @@ def beat(args):
     hits = beat.transcribe(audio.load(args.audio), grid, name)
     count = Counter(hit.sound for hit in hits)
     text = beat.write(hits, sounds, grid, args.audio.name)
-    return text, ", ".join(f"{count[sound]} {sound}" for sound in sounds if count[sound])
+    return [text], ", ".join(f"{count[sound]} {sound}" for sound in sounds if count[sound])
 
 
 def calibrate(args):
@@ -118,21 +119,39 @@ def calibrate(args):
             f"  {sound}: {heard[sound]} of {heard.total()} right"
             + (f" ({', '.join(wrong)})" if wrong else "")
         )
-    return mouth.dump(model), "\n".join(lines)
+    return [mouth.dump(model)], "\n".join(lines)
+
+
+def outputs(args):
+    """The files that a command writes, and the kind of each."""
+    if args.command == "calibrate":
+        return [(args.output, "model")]
+    files = [(args.output, "score")]
+    if args.command == "melody":
+        files.append((output.beside(args.output), "analysis"))
+    return files
 
 
 def main(argv=None):
     args = arguments(argv)
-    kind = "model" if args.command == "calibrate" else "score"
+    files = outputs(args)
     try:
         # Before the work too, so as not to refuse only at the end of it.
-        output.check(args.output, kind, args.force)
-        text, summary = {"melody": melody, "beat": beat, "calibrate": calibrate}[args.command](args)
-        output.write(args.output, text, kind, args.force)
+        for path, kind in files:
+            output.check(path, kind, args.force)
+        texts, summary = {"melody": melody, "beat": beat, "calibrate": calibrate}[args.command](
+            args
+        )
+        # All of them again before the first, so as not to leave half of it.
+        for path, kind in files:
+            output.check(path, kind, args.force)
+        # The score is the last: when it is there, so is what goes with it.
+        for (path, kind), text in reversed(list(zip(files, texts))):
+            output.write(path, text, kind, args.force)
     except (Problem, OSError) as problem:
         sys.exit(f"airsteel-transcribe: {problem}")
     print(summary)
-    print(f"Wrote {args.output}")
+    print(f"Wrote {' and '.join(str(path) for path, _ in files)}")
 
 
 if __name__ == "__main__":

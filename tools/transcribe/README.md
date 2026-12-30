@@ -109,6 +109,13 @@ before the key are about the recording and the dynamics: see "What is cleaned" b
   or D harmonic minor and A phrygian dominant, and correct a melody alike: the
   name comes from the longest note and the last one.
 
+### What was sung
+
+Beside the score, `melody.toml`, goes `melody.analysis.json`: the pitch curve,
+how far each note was sung from what was written, which were moved or are
+doubtful, and what was ignored. It is for the studio to show; the score plays
+without it. [`analysis.md`](analysis.md) has its format.
+
 ### What is cleaned
 
 In this order, before and after the notes are looked for:
@@ -139,7 +146,9 @@ line of a score has a hash of the file, to tell.
 - A file from elsewhere, such as the recording itself, is never replaced, not
   even with `--force`.
 
-The same goes for the model that `calibrate` writes, below.
+The same goes for the analysis beside a melody's score, and for the model that
+`calibrate` writes, below. If either the score or its analysis can't be replaced,
+neither is.
 
 ## Your drum sounds
 

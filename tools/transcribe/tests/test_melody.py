@@ -153,7 +153,9 @@ class Dynamics(Case):
 
 class Writing(unittest.TestCase):
     def lines(self, *notes):
-        return patterns([Note(*note, sung=note[2]) for note in notes], Grid(BPM, 16))
+        return patterns(
+            [Note(*note, sung=note[2], start=0, end=0) for note in notes], Grid(BPM, 16)
+        )
 
     def test_a_note_or_a_rest_over_the_bar(self):
         lines = self.lines((0, 1, 60, 127), (12, 8, 62, 90), (40, 2, 64, 1))
