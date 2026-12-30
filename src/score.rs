@@ -26,7 +26,7 @@ pub const MAX_PITCH_DROP: f64 = 60.0;
 pub const MAX_DRIVE: f64 = 50.0;
 /// As MIDI has it.
 pub const MAX_VELOCITY: u32 = 127;
-const DEFAULT_VELOCITY: u32 = 100;
+pub const DEFAULT_VELOCITY: u32 = 100;
 
 /// A tempo in thousandths of a BPM. An integer, so that the clock's
 /// arithmetic is exact.
