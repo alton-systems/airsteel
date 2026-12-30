@@ -102,6 +102,12 @@ jobs:
         with:
           command: check licenses bans sources
           arguments: --workspace
+      # A workspace of its own, by the same deny.toml.
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: studio/Cargo.toml
+          command: check licenses bans sources
+          arguments: --workspace
       - name: every source file says its licence
         run: |
           missing=$(git ls-files '*.rs' '*.toml' '*.yml' '*.py' '*.airs' '*.ashl' ':!src/ported/*/*' |
