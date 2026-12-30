@@ -100,11 +100,12 @@ pub enum Kind {
     Notes,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Pitch {
     midi: u8,
-    /// It was written as a name, and is printed as one.
-    named: bool,
+    /// How it is printed, if it was written as a name: as it was written, or,
+    /// once moved, with the same accidentals.
+    name: Option<String>,
 }
 
 /// One word of a pattern: a hit, a note, a chord or a rest.
@@ -121,11 +122,11 @@ pub struct Word {
 }
 
 impl Word {
-    /// As one would write it: names stay names.
+    /// As it was written: names stay names, and flats stay flats.
     pub fn text(&self) -> String {
-        self.with(|pitch| match pitch.named {
-            true => note_name(pitch.midi),
-            false => pitch.midi.to_string(),
+        self.with(|pitch| match &pitch.name {
+            Some(name) => name.clone(),
+            None => pitch.midi.to_string(),
         })
     }
 
@@ -430,6 +431,8 @@ fn parse_note(word: &str, shift: i32) -> Result<(Vec<Pitch>, String, u32), Strin
     if pitches == "." {
         return Ok((Vec::new(), word.to_owned(), length));
     }
+    // A note with no accidental of its own is moved with its chord's.
+    let of_word = pitches.split('+').find_map(accidental);
     let pitches = pitches
         .split('+')
         .map(|pitch| {
@@ -441,7 +444,16 @@ fn parse_note(word: &str, shift: i32) -> Result<(Vec<Pitch>, String, u32), Strin
                 return Err(NOT_A_NOTE.to_owned());
             }
             match u8::try_from(midi + shift) {
-                Ok(midi) if midi <= 127 => Ok(Pitch { midi, named }),
+                Ok(midi) if midi <= 127 => Ok(Pitch {
+                    midi,
+                    name: named.then(|| match shift {
+                        0 => pitch.to_owned(),
+                        _ => note_name(
+                            midi,
+                            accidental(pitch).or(of_word).unwrap_or(Accidental::Sharp),
+                        ),
+                    }),
+                }),
                 _ => Err(format!(
                     "moved {shift:+} semitones, it is out of the 0 to 127 there are"
                 )),
@@ -461,21 +473,39 @@ fn number(text: &str) -> Option<u32> {
     }
 }
 
-const NAMES: [&str; 12] = [
+const SHARPS: [&str; 12] = [
     "c", "c#", "d", "d#", "e", "f", "f#", "g", "g#", "a", "a#", "b",
 ];
+const FLATS: [&str; 12] = [
+    "c", "db", "d", "eb", "e", "f", "gb", "g", "ab", "a", "bb", "b",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Accidental {
+    Sharp,
+    Flat,
+}
+
+/// The one after a note's letter, if it has one.
+fn accidental(name: &str) -> Option<Accidental> {
+    match name.as_bytes().get(1)? {
+        b'#' => Some(Accidental::Sharp),
+        b'b' => Some(Accidental::Flat),
+        _ => None,
+    }
+}
 
 /// `a1` is 33 and `c4`, middle C, is 60, as in the engine's `score.md`. The
 /// lowest octave is -1. A `#` or a `b` after the letter moves it a semitone.
 fn parse_name(name: &str) -> Option<i32> {
     let mut chars = name.chars();
     let letter = chars.next()?.to_ascii_lowercase().to_string();
-    let semitone = NAMES.iter().position(|n| *n == letter)? as i32;
+    let semitone = SHARPS.iter().position(|n| *n == letter)? as i32;
     let rest = chars.as_str();
-    let (moved, octave) = match rest.as_bytes().first()? {
-        b'#' => (1, &rest[1..]),
-        b'b' => (-1, &rest[1..]),
-        _ => (0, rest),
+    let (moved, octave) = match accidental(name) {
+        Some(Accidental::Sharp) => (1, &rest[1..]),
+        Some(Accidental::Flat) => (-1, &rest[1..]),
+        None => (0, rest),
     };
     let octave = match octave {
         "-1" => -1,
@@ -484,9 +514,13 @@ fn parse_name(name: &str) -> Option<i32> {
     Some((octave + 1) * 12 + semitone + moved)
 }
 
-fn note_name(midi: u8) -> String {
+fn note_name(midi: u8, accidental: Accidental) -> String {
     let octave = i32::from(midi / 12) - 1;
-    format!("{}{octave}", NAMES[usize::from(midi % 12)])
+    let names = match accidental {
+        Accidental::Sharp => SHARPS,
+        Accidental::Flat => FLATS,
+    };
+    format!("{}{octave}", names[usize::from(midi % 12)])
 }
 
 #[cfg(test)]
@@ -517,7 +551,10 @@ mod tests {
             assert_eq!(parse_name(bad), None, "{bad}");
         }
         for midi in 0..=127 {
-            assert_eq!(parse_name(&note_name(midi)), Some(midi.into()));
+            for accidental in [Accidental::Sharp, Accidental::Flat] {
+                let name = note_name(midi, accidental);
+                assert_eq!(parse_name(&name), Some(midi.into()), "{name}");
+            }
         }
     }
 

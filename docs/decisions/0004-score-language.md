@@ -149,7 +149,9 @@ It is in `front/`, the crate `airsteel`. What was open, and what was chosen:
   guessed from the text.
 - **The plain score is an `.airs` file**, with one string for each pattern and
   a line for each bar. `bars` isn't in it, since it is a function too. A note
-  written as a name is printed as one, with sharps.
+  written as a name is printed as it was written. One that `transpose` moved
+  keeps its accidentals, flats or sharps; with none of its own it takes its
+  chord's, or else sharps.
 - **A decimal is printed where it ends**, and `1/3` stays `1/3`. The engine gets
   the nearest float, the same it reads from TOML.
 - **`c4` is 60**, as `score.md` already had it. Some makers call it `c3`.
