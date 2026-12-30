@@ -72,3 +72,15 @@ A frame at 144 Hz is 6.9 ms.
   before the first release.
 - Wayland, macOS and Windows.
 - A real studio: the spike has three devices.
+
+## Amendment, 2026-12-30: milestone 1
+
+- **`studio/` is a workspace of its own**, with its own `Cargo.lock` and its own
+  job in CI. In the engine's, everyone who runs `cargo test --workspace` would
+  build GPUI.
+- **It is as smooth as the spike**, with a real editor and a piano roll: at most
+  0.1% of the frames are late. It takes more memory, 153 MB against 112. The
+  numbers are in [`studio/README.md`](../../studio/README.md).
+- **The two licences are still to be decided.** 24 crates need `Unicode-3.0` or
+  `0BSD`; with both, `cargo deny` finds nothing else. Until then CI doesn't
+  check the licences of the studio.
