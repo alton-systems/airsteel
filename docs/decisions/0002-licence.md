@@ -54,8 +54,14 @@ so it is read again then.
 | LGPL, any version | allowed: each lets its code be used under GPL-3.0 |
 | GPL-2.0-only | **refused**: it can't be combined with GPL-3.0 |
 | AGPL | **refused**: it is compatible, but its own terms would then hold for the whole program |
-| GPL-3.0-only | refused for now: with it, the whole could no longer be offered under a later GPL. A decision to take if something needs it |
+| GPL-3.0-only | **case by case**: each crate is an exception of its own in `deny.toml`, with its reason |
 
+- **While a GPL-3.0-only part is in, the engine as a whole is GPL-3.0**, and
+  can't be offered under a later GPL. Our own files stay GPL-3.0-or-later, so
+  taking the part out gives "or later" back to the whole.
+- So such a part stays a crate or a library, apart from our files. It isn't
+  ported: a port keeps the original's licence, and would be a file of ours
+  under GPL-3.0-only.
 - A crate that offers a choice, such as `MIT OR GPL-2.0-only`, passes by the
   licence that is allowed.
 - `cargo deny` reads what a crate says of itself. A C library behind a crate,
