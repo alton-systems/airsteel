@@ -21,6 +21,8 @@ lists (C). This is what was chosen, and why. Nothing of it is built yet.
 | A bar that says when it is wrong | LilyPond's [bar check](https://lilypond.org/doc/v2.24/Documentation/notation/bars), `\|` |
 | The old music goes on through a mistake | Tidal, since 1.6.0, [goes back to the pattern before](https://hackage.haskell.org/package/tidal-1.10.1/changelog) on a parse error; Sonic Pi, on a syntax error, [leaves what is running alone](https://in-thread.sonic-pi.net/t/compilation-error-while-doing-a-live-set/3941) |
 | A generated file that says so first | Go: [`// Code generated ... DO NOT EDIT.`](https://pkg.go.dev/cmd/go#hdr-Generate_Go_files_by_processing_source), before anything else |
+| Code and music that point at each other | [Frescobaldi](https://frescobaldi.org/uguide.html), over LilyPond's [point and click](https://lilypond.org/doc/v2.24/Documentation/usage/point-and-click): the cursor in the text highlights the notes, and a click on a note moves the cursor to its text. Strudel [highlights](https://strudel.cc/learn/visual-feedback/) the part of the string that is playing, and draws a pianoroll inside the code |
+| What the code came to, shown in the code | [Gibber's annotations](https://repository.gatech.edu/entities/publication/e451ae6b-5eba-4655-860b-870443588ffa): the phase of a sequence, and its latest output |
 
 ## Decisions
 
@@ -79,13 +81,39 @@ lists (C). This is what was chosen, and why. Nothing of it is built yet.
     if the two are identical. Nobody has to trust that it kept every note.
 12. **Rolls now, tuplets later.** A drum's step can be divided first (`x*3`).
     Tuplets in melodies come later, over the same exact fractions of a step.
+13. **Every event knows where it came from.** With each one the front gives the
+    byte range of its word in the source and, when a function made it (`times`,
+    `bars`, `transpose`), which use of the function and which copy. The studio
+    needs it both ways:
+    - from the code to the notes: the cursor on a word highlights its notes,
+      what plays lights up its word, and what a function made is shown beside
+      it;
+    - from the notes to the code: a click on a note moves the cursor to its
+      word, and dragging a note rewrites the word.
+14. **That map stays in the front.** The engine never sees it, and only reports
+    which bar and step is playing. The front looks the rest up.
+15. **A transcribed melody shows what was sung.** The studio draws the sung
+    pitch curve under the notes, and marks the ones that were moved and the
+    ambiguous ones.
 
 ## Consequences
 
 - The research said that fields would keep the engine's names. With 8 they
   don't, so the front has to put the hyphens back in the engine's messages.
-- A computed string has no place in the file. An error in one can name the
-  track, the bar and the step, and show the printed bar, but not the line.
+- A plain string can't say where it came from, so 13 asks for more than
+  joining strings, which is how the research would have written `bars`, `times`
+  and `transpose`. A pattern has to carry its places along, and still print as
+  the same notation. Ashilla gives no place to a value today: the front needs
+  the byte range of each string it reads, through a `define` too.
+- With it, an error in a computed pattern can point at the word, and name the
+  copy.
+- One word can be many notes. Dragging one of the seven copies of `times`
+  rewrites the word, and so moves all seven; under `transpose`, what is written
+  is the note before it was moved.
+- The engine reports only the bar today. The step is new, and goes into
+  `protocol.md` when it is built.
+- For 15, the transcriber has to keep the pitch curve and its doubts somewhere
+  the studio can read. Its score only has comments.
 - The engine checks that a pattern is a whole number of bars. It can't see one
   bar short and the next one long: 9 is the front's work, in `bars`.
 - Every bar of a score has the same `steps_per_bar`. A pickup can be written
@@ -95,5 +123,6 @@ lists (C). This is what was chosen, and why. Nothing of it is built yet.
 ## Left for later
 
 - How a bar says that it is different on purpose.
+- What dragging does to one copy alone.
 - Tuplets in melodies, and `every` and `euclid`, if they are missed.
 - `track`, `field` and `step` beside `message` in the protocol's errors.
