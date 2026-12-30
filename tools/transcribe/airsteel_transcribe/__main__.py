@@ -6,7 +6,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from . import Problem, audio
+from . import Problem, audio, output
 from .grid import Grid
 
 # What needs the big libraries is imported by the command that uses it, so
@@ -36,6 +36,11 @@ def arguments(argv):
         one = commands.add_parser(name, help=about, description=about)
         one.add_argument(source, type=Path)
         one.add_argument("-o", dest="output", type=Path, required=True, metavar=target)
+        one.add_argument(
+            "--force",
+            action="store_true",
+            help="replace the output even if it was edited; never a file from elsewhere",
+        )
         return one
 
     melody = command("melody", "a hummed, sung or whistled melody", "audio", "out.toml")
@@ -95,9 +100,12 @@ def calibrate(args):
 
 def main(argv=None):
     args = arguments(argv)
+    kind = "model" if args.command == "calibrate" else "score"
     try:
+        # Before the work too, so as not to refuse only at the end of it.
+        output.check(args.output, kind, args.force)
         text, summary = {"melody": melody, "beat": beat, "calibrate": calibrate}[args.command](args)
-        args.output.write_text(text, encoding="utf-8")
+        output.write(args.output, text, kind, args.force)
     except (Problem, OSError) as problem:
         sys.exit(f"airsteel-transcribe: {problem}")
     print(summary)

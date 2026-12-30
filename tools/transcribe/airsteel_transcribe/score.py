@@ -4,6 +4,7 @@
 import json
 
 from . import Problem
+from .output import UNSEALED
 
 MAX_BARS = 64
 
@@ -11,7 +12,8 @@ MAX_BARS = 64
 def header(grid, bars, source):
     if bars > MAX_BARS:
         raise Problem(f"that is {bars} bars; a pattern has {MAX_BARS} at most. Cut the recording")
-    return f"# From {json.dumps(source, ensure_ascii=False)}, by airsteel-transcribe.\n" + (
+    source = json.dumps(source, ensure_ascii=False)
+    return f"# From {source}, by airsteel-transcribe, {UNSEALED}.\n" + (
         f"tempo = {grid.bpm:g}\nsteps_per_bar = {grid.steps_per_bar}\n"
     )
 

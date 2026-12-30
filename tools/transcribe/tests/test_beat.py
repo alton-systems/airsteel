@@ -10,6 +10,8 @@ from unittest import mock
 import numpy as np
 import soundfile
 
+from airsteel_transcribe import Problem, output
+
 from . import BPM, RATE, STEP, Case, mouth, room
 
 SOUNDS = ("kick", "snare", "hat", "open-hat", "click")
@@ -87,6 +89,12 @@ class Beat(Case):
 
     def test_the_model_can_be_read(self):
         model = json.loads(self.model.read_text())
+        # And replaced, until someone edits it.
+        output.check(self.model, "model", force=False)
+        edited = self.folder / "edited.json"
+        edited.write_text(self.model.read_text().replace("0.wav", "zero.wav"))
+        with self.assertRaisesRegex(Problem, "was edited"):
+            output.check(edited, "model", force=False)
         self.assertEqual(sorted(model["sounds"]), sorted(SOUNDS))
         kick, hat = (model["sounds"][sound][0] for sound in ("kick", "hat"))
         self.assertEqual(kick["file"], "0.wav")
