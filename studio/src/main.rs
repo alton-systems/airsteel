@@ -18,7 +18,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use gpui::{
-    App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px, size,
+    App, Bounds, Decorations, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
+    WindowDecorations, WindowOptions, point, prelude::*, px, size,
 };
 use gpui_component::Root;
 
@@ -52,6 +53,8 @@ fn open(path: PathBuf, text: String, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(720.0), px(560.0))),
+        // Where the window manager can't do it, it draws them, or none.
+        window_decorations: Some(WindowDecorations::Client),
         app_id: Some("airsteel-studio".into()),
         titlebar: Some(TitlebarOptions {
             title: Some("airsteel".into()),
@@ -66,6 +69,10 @@ fn open(path: PathBuf, text: String, cx: &mut App) {
         ..Default::default()
     };
     let window = cx.open_window(options, |window, cx| {
+        // For its round corners. On its own, clear costs the text its sharpness.
+        if matches!(window.window_decorations(), Decorations::Client { .. }) {
+            window.set_background_appearance(WindowBackgroundAppearance::Transparent);
+        }
         let studio = cx.new(|cx| Studio::new(path, text, window, cx));
         #[cfg(feature = "measure")]
         measure::start(&studio, window, cx);

@@ -8,10 +8,10 @@ use airsteel::{Error, Kind, Song};
 use airsteel_engine::play::folder_of;
 use futures::StreamExt as _;
 use gpui::{
-    AnyElement, Bounds, Context, Entity, FontStyle, HighlightStyle, Hsla, KeyBinding, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, Render, ScrollEvent, SharedString, UnderlineStyle,
-    Window, actions, canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, size,
-    svg,
+    AnyElement, Bounds, Context, Decorations, Entity, FontStyle, HighlightStyle, Hsla, KeyBinding,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Render, ScrollEvent, SharedString,
+    UnderlineStyle, Window, actions, canvas, div, img, linear_color_stop, linear_gradient, point,
+    prelude::*, px, size,
 };
 use gpui_component::input::{
     Editor, EditorState, InputEditsEvent, TextDecoration, TextDecorationCollection,
@@ -508,9 +508,10 @@ impl Studio {
 
     /// Where the notes are in the window.
     pub fn notes_bounds(window: &Window) -> Bounds<Pixels> {
-        let space = window.viewport_size();
-        let top = space.height - px(STATUS + NOTES);
-        Bounds::new(point(px(0.0), top), size(space.width, px(NOTES)))
+        let inside = inside(window);
+        let top = inside.bottom() - px(STATUS + NOTES);
+        let across = size(inside.size.width, px(NOTES));
+        Bounds::new(point(inside.left(), top), across)
     }
 
     /// The pattern on the screen, and its layout.
@@ -629,7 +630,10 @@ impl Studio {
 
     // ---- what it looks like ----
 
-    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let corners = gpui_component::window_corner_radii(window, cx);
+        // Then there is no title bar but this one.
+        let alone = matches!(window.window_decorations(), Decorations::Client { .. });
         let playing = self.session.is_playing();
         let readout = match self.session.position() {
             Some((bar, step)) => format!("BAR {bar:03}  STEP {step:02}"),
@@ -638,6 +642,8 @@ impl Studio {
         let tempo = self.tempo.map(|tempo| format!("{tempo} BPM"));
         div()
             .h(px(HEADER))
+            .rounded_tl(corners.top_left)
+            .rounded_tr(corners.top_right)
             .flex_none()
             .px(px(16.0))
             .flex()
@@ -647,17 +653,21 @@ impl Studio {
             .border_b_1()
             .border_color(colour(theme::LINE))
             .child(
-                svg()
-                    .path(theme::LOGO)
-                    .size(px(20.0))
-                    .text_color(colour(theme::STEEL_300)),
-            )
-            .child(
                 div()
-                    .font_family(theme::DISPLAY)
-                    .text_size(px(13.0))
-                    .text_color(colour(theme::STEEL_50))
-                    .child("airsteel"),
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    // With the picture's own clear edge, 9 from the mark.
+                    .gap(px(7.0))
+                    // The mark in it is 26 tall.
+                    .child(img(theme::LOGO).w(px(45.5)).h(px(29.0)))
+                    .child(
+                        div()
+                            .font_family(theme::DISPLAY)
+                            .text_size(px(16.0))
+                            .text_color(colour(theme::STEEL_50))
+                            .child("airsteel"),
+                    ),
             )
             .child(div().w(px(1.0)).h(px(18.0)).bg(colour(theme::LINE)))
             .child(
@@ -691,6 +701,41 @@ impl Studio {
                     .child(readout),
             )
             .child(self.play_button(playing, cx))
+            .when(alone, |header| {
+                header
+                    .on_mouse_down(MouseButton::Left, |event, window, _| {
+                        // Not on a button.
+                        if window.default_prevented() {
+                            return;
+                        }
+                        match event.click_count {
+                            2 => window.zoom_window(),
+                            _ => window.start_window_move(),
+                        }
+                    })
+                    .child(self.close_button(cx))
+            })
+    }
+
+    fn close_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("close")
+            .size(px(24.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(3.0))
+            .text_size(px(16.0))
+            .text_color(colour(theme::STEEL_300))
+            .hover(|button| button.bg(colour(theme::CARBON_600)))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(cx.listener(|this, _, window, cx| {
+                if this.may_close(cx) {
+                    window.remove_window();
+                }
+            }))
+            .child("\u{d7}")
     }
 
     /// One touches it: so it is of bright steel.
@@ -871,9 +916,12 @@ impl Studio {
             .into_any_element()
     }
 
-    fn status(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn status(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let corners = gpui_component::window_corner_radii(window, cx);
         let line = div()
             .h(px(STATUS))
+            .rounded_bl(corners.bottom_left)
+            .rounded_br(corners.bottom_right)
             .flex_none()
             .px(px(16.0))
             .flex()
@@ -941,6 +989,21 @@ impl Studio {
     }
 }
 
+/// The window without its shadow and its edge.
+fn inside(window: &Window) -> Bounds<Pixels> {
+    let mut out = gpui_component::window_paddings(window);
+    // The library keeps a line of its own, clear, on each side with a shadow.
+    for side in [&mut out.top, &mut out.right, &mut out.bottom, &mut out.left] {
+        let line = if *side > px(0.0) { 1.0 } else { 0.0 };
+        *side += px(theme::EDGE + line);
+    }
+    let space = window.viewport_size();
+    Bounds::from_corners(
+        point(out.left, out.top),
+        point(space.width - out.right, space.height - out.bottom),
+    )
+}
+
 fn view(bounds: Bounds<Pixels>) -> (f32, f32) {
     (f32::from(bounds.size.width), f32::from(bounds.size.height))
 }
@@ -951,8 +1014,16 @@ impl Render for Studio {
             self.reveal(view(Self::notes_bounds(window)));
         }
         let ink: Hsla = colour(theme::STEEL_100);
-        div()
+        // Square if the window is tiled, or if its corners can't be seen
+        // through: nothing may show in them, and no space is lost.
+        let corners = gpui_component::window_corner_radii(window, cx);
+        let within = |radius: Pixels| (radius - px(theme::EDGE)).max(px(0.0));
+        let studio = div()
             .size_full()
+            .rounded_tl(within(corners.top_left))
+            .rounded_tr(within(corners.top_right))
+            .rounded_bl(within(corners.bottom_left))
+            .rounded_br(within(corners.bottom_right))
             .flex()
             .flex_col()
             .bg(colour(theme::VOID))
@@ -967,11 +1038,24 @@ impl Render for Studio {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.release(cx)),
             )
-            .child(self.header(cx))
+            .child(self.header(window, cx))
             .child(self.code())
             .when(self.notes.open, |studio| {
                 studio.child(self.notes(window, cx))
             })
-            .child(self.status(cx))
+            .child(self.status(window, cx));
+        div()
+            .size_full()
+            .p(px(theme::EDGE))
+            .rounded_tl(corners.top_left)
+            .rounded_tr(corners.top_right)
+            .rounded_bl(corners.bottom_left)
+            .rounded_br(corners.bottom_right)
+            .bg(linear_gradient(
+                180.0,
+                linear_color_stop(colour(theme::STEEL_300), 0.0),
+                linear_color_stop(colour(theme::STEEL_500), 1.0),
+            ))
+            .child(studio)
     }
 }
