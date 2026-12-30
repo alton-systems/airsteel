@@ -39,6 +39,11 @@ RATIO = 2  # dB sung for each dB played
 SOFTEST, USUAL, HARDEST = 72, 96, 120
 FLAT = 100
 
+# A short note that Basic Pitch missed, between two others.
+MISSED = 0.1  # seconds with a steady pitch
+STEADY = 0.6  # semitones that most of it stays within
+FULL = 0.5  # of the usual loudness of the take, or more
+
 FAINT = 0.07  # of the loudest note: under it, 23 dB, is the room
 
 # A note outside the scale is meant if it is long, still, and close to its key.
@@ -285,6 +290,34 @@ def as_sung(exact, note):
     return pitch + apart[near] if near.mean() >= 0.5 else np.array([pitch])
 
 
+def missed(notes, exact, level, again):
+    """The notes sung in the holes between the others, by their exact pitch."""
+    size = round(MISSED * FRAMES)
+    least = FULL * np.median([np.median(level[a:b]) for a, b, _ in notes])
+    found = []
+    for (_, start, before), (end, _, after) in zip(notes, notes[1:]):
+        at = start
+        while at + size <= end:
+            here = exact[at : at + size]
+            pitch = float(np.median(here))
+            low, high = np.percentile(here, (10, 90))
+            if high - low >= STEADY or np.median(level[at : at + size]) <= least:
+                at += 1
+                continue
+            begin, at = at, at + size
+            while at < end and abs(exact[at] - pitch) < STEADY:
+                at += 1
+            # The end of the note before, or of an octave of it, isn't another
+            # note, unless it is sung again.
+            tail = abs((pitch - before + 6) % 12 - 6) <= ANOTHER and not (
+                begin > start + 0.04 * FRAMES
+                and np.any((again >= begin - 0.08 * FRAMES) & (again <= begin + 0.04 * FRAMES))
+            )
+            if not tail and min(abs(pitch - before), abs(pitch - after)) <= FAR:
+                found.append((begin, at, pitch))
+    return found
+
+
 def meant(pitches, seconds, pitch):
     """Whether a note sung at `pitch` is where the singer wanted it."""
     quarter = len(pitches) // 4
@@ -364,6 +397,13 @@ def hear(sound, shortest):
     ]
     notes = [(a, b, middle(as_sung(pitch, (a, b, p)))) for a, b, p in notes]
     notes = joined(notes, again, shortest, lambda one, other: abs(one[2] - other[2]) < 0.5)
+    more = [
+        note
+        for note in missed(notes, pitch, level, again)
+        if not any(covers(start, end, note) for _, start, end in others)
+    ]
+    dogs = events.barks(raw, [(a / FRAMES, b / FRAMES) for a, b, _ in more])
+    notes = sorted(notes + [note for note, dog in zip(more, dogs) if not dog])
     exact = [as_sung(pitch, note) for note in notes]
     notes = [(a, b, middle(pitches)) for (a, b, _), pitches in zip(notes, exact)]
     return Heard(notes, exact, level, again, report)

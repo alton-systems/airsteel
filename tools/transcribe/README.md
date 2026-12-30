@@ -302,6 +302,14 @@ A repeat that nobody sang is one inside a note, over 0.1 s from any start that
 either of vocadito's two musicians wrote. The price is the third line: a pitch
 sung again softly, on a vowel, is now more often one long note.
 
+## Short notes that Basic Pitch misses
+
+In a hole between two notes, a pitch that YIN finds steady for 0.1 s, at half
+the usual loudness or more, is a note too: often a short one on the way to the
+next. On vocadito that adds 56 notes, 39 of them right, and the F-measure goes
+from 0.772 to 0.780; with strong hum and hiss, from 0.748 to 0.755. Asking for
+less, 0.05 s, adds more wrong notes than right ones.
+
 ## What it uses
 
 `requirements.in` says what, and `requirements.txt` the exact version of
