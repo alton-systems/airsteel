@@ -68,9 +68,10 @@ No code was taken from any of these.
   didn't change, so their state goes on; the change is in the next block,
   wherever the music is. Here the swap waits for the bar, and state goes on
   because voices outlive the score that started them.
-- **SuperCollider, TidalCycles, Strudel, Sonic Pi** (GPL or AGPL, but for
-  Sonic Pi, whose licence is its own mix): only their ideas, as publicly
-  described, with no source opened. Events stamped with a time and sent
+- **SuperCollider, TidalCycles, Strudel, Sonic Pi** (GPL or AGPL; Sonic Pi is
+  now [AGPL-3.0-or-later](https://github.com/sonic-pi-net/sonic-pi/blob/dev/LICENSE.md),
+  with parts under other licences): only their ideas, as publicly described,
+  with no source opened. Events stamped with a time and sent
   ahead of it, from SuperCollider and Sonic Pi; a pattern as a function of
   the cycle's number, from Tidal and Strudel. That last one is why a
   pattern here is looked up by the bar's number, and keeps its place through
