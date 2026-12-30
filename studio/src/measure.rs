@@ -11,7 +11,7 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, point, px,
 };
 
-use crate::studio::{PlayOrStop, ShowNotes, Studio};
+use crate::studio::{FullSize, PlayOrStop, ShowNotes, Studio};
 
 const EACH: Duration = Duration::from_secs(7);
 
@@ -64,30 +64,17 @@ async fn run(studio: &Entity<Studio>, cx: &mut AsyncWindowContext) -> Option<()>
     wait(cx, 300).await;
     measure("playing, with the notes", studio, refresh, cx, async |_| ()).await?;
 
-    let note = cx
-        .update(|window, cx| studio.read(cx).some_note(window))
-        .ok()??;
-    measure("dragging a note", studio, refresh, cx, async |cx| {
-        let mouse = |cx: &mut AsyncWindowContext, event| {
-            let _ = cx.update(|window, cx| window.dispatch_event(event, cx));
-        };
-        mouse(cx, down(note).to_platform_input());
-        // By the clock: past the end nobody asks for frames, and there are none
-        // to count.
-        let start = SystemTime::now();
-        let gone = || start.elapsed().unwrap_or_default();
-        while gone() + Duration::from_millis(500) < EACH {
-            let turns = gone().as_secs_f64() / 1.5;
-            let up = (turns * std::f64::consts::TAU).sin() * 60.0;
-            mouse(
-                cx,
-                moved(note - point(px(0.0), px(up as f32))).to_platform_input(),
-            );
-            wait(cx, 4).await;
-        }
-        mouse(cx, up(note).to_platform_input());
-    })
-    .await?;
+    drag("dragging a note", (0.0, 60.0), studio, refresh, cx).await?;
+    let full = |window: &mut Window, cx: &mut App| {
+        studio.update(cx, |this, cx| this.full_size(&FullSize, window, cx));
+    };
+    cx.update(full).ok()?;
+    wait(cx, 300).await;
+    // Up and sideways: the rests around it are written again too.
+    let far = (100.0, 60.0);
+    drag("dragging a note, full size", far, studio, refresh, cx).await?;
+    cx.update(full).ok()?;
+    wait(cx, 300).await;
 
     let before = cx
         .update(|window, _| window.input_latency_snapshot().latency_histogram)
@@ -128,6 +115,40 @@ async fn run(studio: &Entity<Studio>, cx: &mut AsyncWindowContext) -> Option<()>
     cx.update(play).ok()?;
     wait(cx, 200).await;
     Some(())
+}
+
+/// Takes a note around, as `far` as that from where it is.
+async fn drag(
+    what: &str,
+    far: (f64, f64),
+    studio: &Entity<Studio>,
+    refresh: f64,
+    cx: &mut AsyncWindowContext,
+) -> Option<()> {
+    let note = cx
+        .update(|window, cx| studio.read(cx).some_note(window))
+        .ok()??;
+    measure(what, studio, refresh, cx, async |cx| {
+        let mouse = |cx: &mut AsyncWindowContext, event| {
+            let _ = cx.update(|window, cx| window.dispatch_event(event, cx));
+        };
+        mouse(cx, down(note).to_platform_input());
+        // By the clock: past the end nobody asks for frames, and there are none
+        // to count.
+        let start = SystemTime::now();
+        let gone = || start.elapsed().unwrap_or_default();
+        while gone() + Duration::from_millis(500) < EACH {
+            let turn = gone().as_secs_f64() / 1.5 * std::f64::consts::TAU;
+            let by = point(
+                px((turn.cos() * far.0) as f32),
+                px((turn.sin() * far.1) as f32),
+            );
+            mouse(cx, moved(note + by).to_platform_input());
+            wait(cx, 4).await;
+        }
+        mouse(cx, up(note).to_platform_input());
+    })
+    .await
 }
 
 async fn wait(cx: &AsyncWindowContext, ms: u64) {

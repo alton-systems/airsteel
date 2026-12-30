@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use airsteel::{Pattern, Song, Word, move_note};
+use airsteel::{Pattern, Song, Word};
 
 /// A change to the text: these bytes became `length` others.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,49 +144,6 @@ impl Read {
                 let (track, _) = shown_first().find(|(track, _)| inside(*track))?;
                 Some(Pointed { track, word: None })
             })
-    }
-
-    /// Takes hold of a note: pitch `index` of `word`, which is written in
-    /// `text`. `None` for what has no pitch, or isn't in the text.
-    pub fn take(&self, word: &Word, index: usize, text: &str) -> Option<Held> {
-        let at = self.place(word)?;
-        let copies = self
-            .patterns()
-            .flat_map(|(_, pattern)| &pattern.words)
-            .filter(|copy| self.place(copy).as_ref() == Some(&at))
-            .filter_map(|copy| copy.pitches().nth(index))
-            .collect();
-        word.pitches().nth(index)?;
-        Some(Held {
-            written: text.get(at.clone())?.to_owned(),
-            at,
-            index,
-            copies,
-        })
-    }
-}
-
-/// A note that is being dragged.
-#[derive(Debug)]
-pub struct Held {
-    /// Where its word is, which changes as it is rewritten.
-    pub at: Range<usize>,
-    /// The word before it was moved.
-    written: String,
-    index: usize,
-    /// What it plays, each time it is used: `transpose` may have moved some.
-    copies: Vec<u8>,
-}
-
-impl Held {
-    /// The word with the note `by` semitones from where it was taken. `None`
-    /// if it can't go there, here or in another place that plays it.
-    pub fn moved(&self, by: i32) -> Option<String> {
-        let fits = |pitch: &u8| (0..=127).contains(&(i32::from(*pitch) + by));
-        if !self.copies.iter().all(fits) {
-            return None;
-        }
-        move_note(&self.written, self.index, by)
     }
 }
 
@@ -363,62 +320,6 @@ mod tests {
     }
 
     #[test]
-    fn a_dragged_note_rewrites_its_word() {
-        let score = read(SOURCE);
-        // The second bar of the bass: an octave above what is written.
-        let word = score.pattern(1).unwrap().playing(4);
-        assert_eq!(word.text(), "a2+c3:2");
-        let held = score.take(word, 1, SOURCE).unwrap();
-        assert_eq!(held.at, find(SOURCE, "(define line", "a1+c2:2"));
-        assert_eq!(held.moved(2).as_deref(), Some("a1+d2:2"));
-        assert_eq!(held.moved(-1).as_deref(), Some("a1+b1:2"));
-        // Back where it was, it is written as it was.
-        assert_eq!(held.moved(0).as_deref(), Some("a1+c2:2"));
-        // Onto the other note of the chord.
-        assert_eq!(held.moved(-3), None);
-        // `c2` could go up 91, but two octaves above it, only 67.
-        assert!(held.moved(67).is_some());
-        assert_eq!(held.moved(68), None);
-
-        // Neither a rest nor a hit has a pitch to move.
-        assert!(
-            score
-                .take(score.pattern(1).unwrap().playing(2), 0, SOURCE)
-                .is_none()
-        );
-        assert!(
-            score
-                .take(score.pattern(0).unwrap().playing(0), 0, SOURCE)
-                .is_none()
-        );
-    }
-
-    /// What the studio does in a drag, without the window: the text changes,
-    /// and the note is where it was dropped.
-    #[test]
-    fn the_text_and_the_notes_agree_after_a_drag() {
-        let mut score = read(SOURCE);
-        let mut text = SOURCE.to_owned();
-        let word = score.pattern(1).unwrap().playing(3);
-        let mut held = score.take(word, 0, &text).unwrap();
-        for by in [1, 2, 3, -2] {
-            let new = held.moved(by).unwrap();
-            score.edit(&Edit {
-                at: held.at.clone(),
-                length: new.len(),
-            });
-            text.replace_range(held.at.clone(), &new);
-            held.at.end = held.at.start + new.len();
-            // The old score still knows its word.
-            let word = score.pattern(1).unwrap().playing(3);
-            assert_eq!(score.place(word), Some(held.at.clone()));
-        }
-        assert_eq!(text, SOURCE.replace(". e2", ". d2"));
-        let word = read(&text).pattern(1).unwrap().playing(7).text();
-        assert_eq!(word, "d3");
-    }
-
-    #[test]
     fn what_the_score_computed_is_nowhere_in_the_text() {
         let source = SOURCE.replace(
             "(notes (bars line",
@@ -427,7 +328,6 @@ mod tests {
         let score = read(&source);
         let word = score.pattern(1).unwrap().playing(0);
         assert_eq!(score.place(word), None);
-        assert!(score.take(word, 0, &source).is_none());
         // The other tracks still light theirs.
         assert_eq!(score.playing(0).len(), 2);
     }

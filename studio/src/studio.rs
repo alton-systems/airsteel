@@ -8,19 +8,20 @@ use airsteel::{Error, Kind, Song};
 use airsteel_engine::play::folder_of;
 use futures::StreamExt as _;
 use gpui::{
-    AnyElement, Bounds, Context, Decorations, Entity, FontStyle, HighlightStyle, Hsla, KeyBinding,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Render, ScrollEvent, SharedString,
-    UnderlineStyle, Window, actions, canvas, div, img, linear_color_stop, linear_gradient, point,
-    prelude::*, px, size,
+    AnyElement, Bounds, Context, Decorations, Entity, FocusHandle, Focusable as _, FontStyle,
+    HighlightStyle, Hsla, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Render,
+    ScrollEvent, SharedString, StyledText, UnderlineStyle, Window, actions, canvas, div, img,
+    linear_color_stop, linear_gradient, point, prelude::*, px, size,
 };
 use gpui_component::input::{
-    Editor, EditorState, InputEditsEvent, TextDecoration, TextDecorationCollection,
+    Editor, EditorState, InputEditsEvent, Redo, TextDecoration, TextDecorationCollection, Undo,
 };
 
 use crate::engine::{Engine, Said};
-use crate::notes::Layout;
+use crate::gesture::{Edits, Grip, Motion, Outcome, Strip, between};
+use crate::notes::{LABELS, Layout};
 use crate::panel::{Look, Picture};
-use crate::score::{Edit, Held, Read, offset, word_at};
+use crate::score::{Edit, Read, is_rest, offset, word_at};
 use crate::session::Session;
 use crate::syntax::{Class, classes};
 use crate::theme::{self, colour, faint};
@@ -30,14 +31,30 @@ const STATUS: f32 = 28.0;
 /// The notes: their title, and themselves.
 const TITLE: f32 = 32.0;
 const NOTES: f32 = 290.0;
+/// At full size, how many characters of a line show before the note.
+const LINE_BEFORE: usize = 50;
 
-actions!(studio, [Save, PlayOrStop, ShowNotes]);
+actions!(
+    studio,
+    [Save, PlayOrStop, ShowNotes, FullSize, Back, DeleteNote]
+);
 
-pub fn keys() -> [KeyBinding; 3] {
-    [
+/// Where the keys go to the notes, and not to the code.
+const ON_NOTES: &str = "Notes";
+
+pub fn keys() -> Vec<KeyBinding> {
+    let notes = Some(ON_NOTES);
+    vec![
         KeyBinding::new("ctrl-s", Save, None),
         KeyBinding::new("ctrl-space", PlayOrStop, None),
         KeyBinding::new("ctrl-r", ShowNotes, None),
+        KeyBinding::new("ctrl-shift-r", FullSize, None),
+        KeyBinding::new("escape", Back, notes),
+        KeyBinding::new("delete", DeleteNote, notes),
+        KeyBinding::new("backspace", DeleteNote, notes),
+        KeyBinding::new("ctrl-z", Undo, notes),
+        KeyBinding::new("ctrl-shift-z", Redo, notes),
+        KeyBinding::new("ctrl-y", Redo, notes),
     ]
 }
 
@@ -84,25 +101,48 @@ struct Reading {
 }
 
 /// The piano roll or the step grid.
-#[derive(Default)]
 pub struct Notes {
     pub open: bool,
+    /// Over the whole window.
+    full: bool,
+    /// Of the steps and of the rows, at full size.
+    zoom: (f32, f32),
+    focus: FocusHandle,
     track: Option<usize>,
     /// Where the word is that the cursor is on.
     word: Option<Range<usize>>,
-    scroll: (f32, f32),
+    /// `None` until somebody scrolls: then the notes are in the middle.
+    scroll: Option<(f32, f32)>,
     /// The cursor went to another word: it has to be shown.
     follow: bool,
+    /// The pointer is at the end of a note.
+    at_end: bool,
+    /// The trouble that shows is a gesture that can't be done.
+    refused: bool,
     drag: Option<Drag>,
 }
 
 struct Drag {
-    held: Held,
-    from: Pixels,
-    by: i32,
+    strip: Strip,
+    word: usize,
+    pitch: usize,
+    grip: Grip,
+    from: gpui::Point<Pixels>,
+    by: Motion,
+    /// The text before it began, and what has been done to it.
+    text: SharedString,
+    edits: Edits,
     /// It stays as it was while the note moves, or the rows would run away
     /// from the pointer.
     layout: Layout,
+}
+
+/// What is at a point of the notes.
+enum Spot {
+    /// The indexes of a word and of its pitch.
+    Note(usize, usize, Grip),
+    /// A step and a pitch.
+    Empty(u32, u8),
 }
 
 impl Studio {
@@ -162,7 +202,19 @@ impl Studio {
             xruns: 0,
             trouble: None,
             tempo: None,
-            notes: Notes::default(),
+            notes: Notes {
+                open: false,
+                full: false,
+                zoom: (1.0, 1.0),
+                focus: cx.focus_handle(),
+                track: None,
+                word: None,
+                scroll: None,
+                follow: false,
+                at_end: false,
+                refused: false,
+                drag: None,
+            },
         };
         this.colour_text(&text, cx);
         this.set_title(window);
@@ -341,6 +393,7 @@ impl Studio {
     }
 
     fn fail(&mut self, why: impl Into<SharedString>, at: Option<usize>, cx: &mut Context<Self>) {
+        self.notes.refused = false;
         let text = self.text(cx);
         let mark = at.map(|at| {
             let underline = UnderlineStyle {
@@ -455,9 +508,34 @@ impl Studio {
 
     // ---- the notes ----
 
-    pub fn show_notes(&mut self, _: &ShowNotes, _: &mut Window, cx: &mut Context<Self>) {
-        self.notes.open = !self.notes.open;
-        self.notes.drag = None;
+    pub fn show_notes(&mut self, _: &ShowNotes, window: &mut Window, cx: &mut Context<Self>) {
+        let open = !self.notes.open && !self.notes.full;
+        self.show(open, false, window, cx);
+    }
+
+    pub fn full_size(&mut self, _: &FullSize, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(self.notes.open, !self.notes.full, window, cx);
+    }
+
+    fn back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(self.notes.open, false, window, cx);
+    }
+
+    fn show(&mut self, open: bool, full: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.release(cx);
+        if full != self.notes.full {
+            // Other sizes: what was scrolled to is somewhere else.
+            self.notes.scroll = None;
+            self.notes.follow = true;
+        }
+        self.notes.open = open;
+        self.notes.full = full;
+        match full {
+            true => window.focus(&self.notes.focus, cx),
+            false => self
+                .editor
+                .update(cx, |editor, cx| editor.focus(window, cx)),
+        }
         self.point(cx);
         cx.notify();
     }
@@ -476,7 +554,7 @@ impl Studio {
             && self.notes.track != Some(pointed.track)
         {
             self.notes.track = Some(pointed.track);
-            self.notes.scroll = (0.0, 0.0);
+            self.notes.scroll = None;
         }
         self.notes.follow |= moved && self.notes.drag.is_none();
         cx.notify();
@@ -492,30 +570,53 @@ impl Studio {
         let Some(pattern) = now.pattern(track) else {
             return;
         };
-        let layout = Layout::new(pattern, now.song.steps_per_bar(), view);
-        let scroll = layout.clamp(self.notes.scroll);
+        let layout = self.fit(now, pattern, view);
+        let scroll = self.scrolled(&layout);
         let copies = pattern
             .words
             .iter()
             .filter(|word| now.place(word).as_ref() == Some(at));
         let shown = copies.filter_map(|word| {
-            let pitch = word.pitches().next().unwrap_or(layout.highest as u8);
-            let rect = layout.rect(word.step, word.length, pitch)?;
-            Some(layout.reveal(rect, scroll))
+            // A rest is at no height: only its step has to be seen.
+            let pitch = word.pitches().next();
+            let rect = layout.rect(word.step, word.length, pitch.unwrap_or(0))?;
+            let to = layout.reveal(rect, scroll);
+            let sideways = pitch.is_none() && pattern.kind == Kind::Notes;
+            Some(if sideways { (to.0, scroll.1) } else { to })
         });
         // The one that takes the least scrolling.
         let far = |to: &(f32, f32)| (to.0 - scroll.0).abs() + (to.1 - scroll.1).abs();
         if let Some(to) = shown.min_by(|a, b| far(a).total_cmp(&far(b))) {
-            self.notes.scroll = to;
+            self.notes.scroll = Some(to);
         }
     }
 
     /// Where the notes are in the window.
-    pub fn notes_bounds(window: &Window) -> Bounds<Pixels> {
+    fn notes_bounds(&self, window: &Window) -> Bounds<Pixels> {
         let inside = inside(window);
-        let top = inside.bottom() - px(STATUS + NOTES);
-        let across = size(inside.size.width, px(NOTES));
-        Bounds::new(point(inside.left(), top), across)
+        let height = match self.notes.full {
+            true => inside.size.height - px(TITLE + STATUS),
+            false => px(NOTES),
+        };
+        let top = inside.bottom() - px(STATUS) - height;
+        Bounds::new(
+            point(inside.left(), top),
+            size(inside.size.width, height.max(px(1.0))),
+        )
+    }
+
+    fn fit(&self, now: &Read, pattern: &airsteel::Pattern, view: (f32, f32)) -> Layout {
+        let zoom = if self.notes.full {
+            self.notes.zoom
+        } else {
+            (1.0, 1.0)
+        };
+        Layout::new(pattern, now.song.steps_per_bar(), view, zoom)
+    }
+
+    fn scrolled(&self, layout: &Layout) -> (f32, f32) {
+        let scroll = self.notes.scroll.unwrap_or_else(|| layout.home());
+        layout.clamp(scroll)
     }
 
     /// The pattern on the screen, and its layout.
@@ -524,7 +625,7 @@ impl Studio {
         let pattern = now.pattern(self.notes.track?)?;
         let layout = match &self.notes.drag {
             Some(drag) if drag.layout.steps == pattern.steps => drag.layout,
-            _ => Layout::new(pattern, now.song.steps_per_bar(), view),
+            _ => self.fit(now, pattern, view),
         };
         Some((now, pattern, layout))
     }
@@ -532,79 +633,269 @@ impl Studio {
     /// The middle of a note on the screen, for `measure` to take.
     #[cfg(feature = "measure")]
     pub fn some_note(&self, window: &Window) -> Option<gpui::Point<Pixels>> {
-        let bounds = Self::notes_bounds(window);
+        let bounds = self.notes_bounds(window);
         let (_, pattern, layout) = self.laid_out(view(bounds))?;
+        let scroll = self.scrolled(&layout);
         let mut notes = pattern.words.iter().filter_map(|word| {
             let rect = layout.rect(word.step, word.length, word.pitches().next()?)?;
-            Some(point(px(rect.x + rect.w / 2.0), px(rect.y + rect.h / 2.0)))
+            let (x, y) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+            Some(point(px(x - scroll.0), px(y - scroll.1)))
         });
         Some(bounds.origin + notes.next()?)
     }
 
+    fn spot(&self, position: gpui::Point<Pixels>, window: &Window) -> Option<Spot> {
+        let bounds = self.notes_bounds(window);
+        if !bounds.contains(&position) {
+            return None;
+        }
+        let (_, pattern, layout) = self.laid_out(view(bounds))?;
+        let on = position - bounds.origin;
+        // The labels don't scroll sideways.
+        if f32::from(on.x) < LABELS {
+            return None;
+        }
+        let scroll = self.scrolled(&layout);
+        let (x, y) = (f32::from(on.x) + scroll.0, f32::from(on.y) + scroll.1);
+        let Some((index, pitch)) = layout.hit(pattern, x, y) else {
+            let (step, pitch) = layout.empty(x, y)?;
+            return Some(Spot::Empty(step, pitch));
+        };
+        let word = &pattern.words[index];
+        let sounds = word.pitches().nth(pitch).unwrap_or_default();
+        let rect = layout.rect(word.step, word.length, sounds)?;
+        let grip = match layout.at_end(rect, x) {
+            true => Grip::End,
+            false => Grip::Body,
+        };
+        Some(Spot::Note(index, pitch, grip))
+    }
+
+    /// The string of a word of the track on the screen.
+    fn strip(&self, index: usize, cx: &Context<Self>) -> Result<(Strip, usize), &'static str> {
+        let (Some(now), Some(track)) = (self.session.now(), self.notes.track) else {
+            return Err("there is no score to change yet");
+        };
+        Strip::new(now, track, index, &self.text(cx))
+    }
+
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // The code keeps the focus.
         window.prevent_default();
-        let bounds = Self::notes_bounds(window);
-        let view = view(bounds);
-        let text = self.text(cx);
+        self.release(cx);
+        self.try_again(cx);
+        // Delete is for the notes now, until the code is clicked.
+        window.focus(&self.notes.focus, cx);
+        match self.spot(event.position, window) {
+            Some(Spot::Note(word, pitch, grip)) => self.grab(word, pitch, grip, event, window, cx),
+            Some(Spot::Empty(step, pitch)) => self.add(step, pitch, window, cx),
+            None => {}
+        }
+    }
+
+    /// Says why a gesture does nothing, until the next one.
+    fn refuse(&mut self, why: &'static str, cx: &mut Context<Self>) {
+        self.fail(why, None, cx);
+        self.notes.refused = true;
+    }
+
+    fn try_again(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.notes.refused) {
+            self.trouble = None;
+            cx.notify();
+        }
+    }
+
+    fn grab(
+        &mut self,
+        index: usize,
+        pitch: usize,
+        grip: Grip,
+        event: &MouseDownEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = view(self.notes_bounds(window));
         let Some((now, pattern, layout)) = self.laid_out(view) else {
             return;
         };
-        let scroll = layout.clamp(self.notes.scroll);
-        let on = event.position - bounds.origin;
-        let (x, y) = (f32::from(on.x), f32::from(on.y));
-        // The labels don't scroll sideways.
-        if x < crate::notes::LABELS {
-            return;
-        }
-        let Some((word, pitch)) = layout.hit(pattern, x + scroll.0, y + scroll.1) else {
-            return;
-        };
-        let word = &pattern.words[word];
+        let word = &pattern.words[index];
         let Some(at) = now.place(word) else {
             let why = "the score computed that note: it isn't written anywhere";
-            return self.fail(why, None, cx);
+            return self.refuse(why, cx);
         };
-        let held = now.take(word, pitch, &text);
-        self.notes.scroll = scroll;
-        self.notes.drag = held.map(|held| Drag {
-            held,
-            from: event.position.y,
-            by: 0,
+        let has_pitch = pattern.kind == Kind::Notes && !is_rest(word);
+        self.notes.scroll = Some(self.scrolled(&layout));
+        self.editor.update(cx, |editor, cx| {
+            editor.set_selected_range(at.start..at.start, cx)
+        });
+        if !has_pitch {
+            return;
+        }
+        let (strip, word) = match self.strip(index, cx) {
+            Ok(strip) => strip,
+            Err(why) => return self.refuse(why, cx),
+        };
+        self.notes.drag = Some(Drag {
+            strip,
+            word,
+            pitch,
+            grip,
+            from: event.position,
+            by: Motion::default(),
+            text: self.text(cx),
+            edits: Edits::new(),
             layout,
         });
-        self.editor.update(cx, |editor, cx| {
-            // However far it is dragged, one undo takes it back.
-            editor.begin_undo_group();
-            editor.set_selected_range(at.start..at.start, cx);
-        });
-        if self.notes.drag.is_none() {
-            self.editor.update(cx, |editor, _| editor.end_undo_group());
+        // However far it is dragged, one undo takes it back.
+        self.editor
+            .update(cx, |editor, _| editor.begin_undo_group());
+    }
+
+    /// Writes a note where there is a rest.
+    fn add(&mut self, step: u32, pitch: u8, window: &mut Window, cx: &mut Context<Self>) {
+        let view = view(self.notes_bounds(window));
+        let Some((_, pattern, layout)) = self.laid_out(view) else {
+            return;
+        };
+        let index = pattern.words.partition_point(|word| word.step <= step) - 1;
+        let word = &pattern.words[index];
+        if !is_rest(word) {
+            let why = "another note sounds there: a track plays one after the other, or a chord";
+            return self.refuse(why, cx);
         }
+        let (into, shift) = (step - word.step, word.shift);
+        let scroll = self.scrolled(&layout);
+        let added = self
+            .strip(index, cx)
+            .map(|(strip, rest)| strip.add(rest, into, pitch, shift));
+        match added {
+            Ok(Some(outcome)) => {
+                self.notes.scroll = Some(scroll);
+                self.write(outcome, window, cx);
+            }
+            Ok(None) => self.refuse("there is no such note where that string is used", cx),
+            Err(why) => self.refuse(why, cx),
+        }
+    }
+
+    /// The right button: the note under it.
+    fn press_right(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.prevent_default();
+        self.release(cx);
+        self.try_again(cx);
+        window.focus(&self.notes.focus, cx);
+        if let Some(Spot::Note(word, pitch, _)) = self.spot(event.position, window) {
+            self.delete(word, Some(pitch), window, cx);
+        }
+    }
+
+    /// The key: the note that is lit, all of it if it is a chord.
+    fn delete_note(&mut self, _: &DeleteNote, window: &mut Window, cx: &mut Context<Self>) {
+        self.release(cx);
+        let (Some(now), Some(track), Some(at)) =
+            (self.session.now(), self.notes.track, &self.notes.word)
+        else {
+            return;
+        };
+        let words = now.pattern(track).map(|pattern| pattern.words.iter());
+        let index =
+            words.and_then(|mut words| words.position(|word| now.place(word).as_ref() == Some(at)));
+        if let Some(index) = index {
+            self.delete(index, None, window, cx);
+        }
+    }
+
+    fn delete(
+        &mut self,
+        index: usize,
+        pitch: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = self.session.now();
+        let pattern = now.and_then(|now| now.pattern(self.notes.track?));
+        // Drums are written in the code, for now.
+        if pattern.is_none_or(|pattern| pattern.kind != Kind::Notes) {
+            return;
+        }
+        match self.strip(index, cx) {
+            Ok((strip, word)) => {
+                if let Some(outcome) = strip.delete(word, pitch) {
+                    self.write(outcome, window, cx);
+                }
+            }
+            Err(why) => self.refuse(why, cx),
+        }
+    }
+
+    /// Changes the text, for one undo, and puts the cursor on the word.
+    fn write(&mut self, outcome: Outcome, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| {
+            editor.begin_undo_group();
+            editor.replace_ranges(outcome.edits, window, cx);
+            editor.end_undo_group();
+            editor.set_selected_range(outcome.at.start..outcome.at.start, cx);
+        });
+        cx.notify();
     }
 
     fn drag(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.notes.drag.is_some() && event.pressed_button != Some(MouseButton::Left) {
-            return self.release(cx);
+            self.release(cx);
         }
         let Some(drag) = &mut self.notes.drag else {
+            if self.notes.open || self.notes.full {
+                let spot = self.spot(event.position, window);
+                let at_end = matches!(spot, Some(Spot::Note(_, _, Grip::End)));
+                if at_end != self.notes.at_end {
+                    self.notes.at_end = at_end;
+                    cx.notify();
+                }
+            }
             return;
         };
-        let up = f32::from(drag.from - event.position.y) / drag.layout.height;
-        let by = up.round() as i32;
+        let gone = event.position - drag.from;
+        let whole = |gone: Pixels, size: f32| (f32::from(gone) / size).round() as i32;
+        let by = Motion {
+            steps: whole(gone.x, drag.layout.width),
+            semitones: match drag.grip {
+                Grip::Body => -whole(gone.y, drag.layout.height),
+                Grip::End => 0,
+            },
+            ripple: event.modifiers.alt,
+        };
         if by == drag.by {
             return;
         }
-        // Where it can't go, it stays at the last place where it could.
-        let Some(new) = drag.held.moved(by) else {
+        // Where there is no such pitch, it stays at the last one.
+        let level = Motion {
+            semitones: drag.by.semitones,
+            ..by
+        };
+        let to = [by, level].into_iter().find_map(|by| {
+            let outcome = drag.strip.drag(drag.word, drag.pitch, drag.grip, by)?;
+            Some((by, outcome))
+        });
+        let Some((by, outcome)) = to else {
             return;
         };
         drag.by = by;
-        let old = drag.held.at.clone();
-        drag.held.at.end = old.start + new.len();
+        let stuck = by.ripple && by.steps > 0 && outcome.edits.is_empty();
+        let edits = between(&drag.text, &drag.edits, &outcome.edits);
+        drag.edits = outcome.edits;
+        if stuck {
+            self.refuse(
+                "what comes after can't move: its string has no rest at the end",
+                cx,
+            );
+        }
+        if edits.is_empty() {
+            return;
+        }
+        let at = outcome.at.start;
         self.editor.update(cx, |editor, cx| {
-            editor.replace_ranges([(old.clone(), new)], window, cx);
-            editor.set_selected_range(old.start..old.start, cx);
+            editor.replace_ranges(edits, window, cx);
+            editor.set_selected_range(at..at, cx);
         });
     }
 
@@ -615,20 +906,58 @@ impl Studio {
         }
     }
 
+    /// The code has what there is to undo.
+    fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        self.release(cx);
+        let code = self.editor.focus_handle(cx);
+        code.dispatch_action(&Undo, window, cx);
+    }
+
+    fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        self.release(cx);
+        let code = self.editor.focus_handle(cx);
+        code.dispatch_action(&Redo, window, cx);
+    }
+
     fn scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let view = view(Self::notes_bounds(window));
-        let Some((_, _, layout)) = self.laid_out(view) else {
+        let bounds = self.notes_bounds(window);
+        let Some((now, pattern, layout)) = self.laid_out(view(bounds)) else {
             return;
         };
+        // What is held would slip from the pointer.
+        if self.notes.drag.is_some() {
+            return;
+        }
         let delta = event.delta.pixel_delta(px(40.0));
         let (mut x, mut y) = (f32::from(delta.x), f32::from(delta.y));
+        let from = self.scrolled(&layout);
+        let keys = event.modifiers;
+        if self.notes.full && keys.control != keys.shift {
+            // One notch of a wheel is a fifth more, or less.
+            let more = 1.2f32.powf(if y == 0.0 { x } else { y } / 40.0);
+            let old = self.notes.zoom;
+            let zoom = match keys.control {
+                true => (old.0 * more, old.1),
+                false => (old.0, old.1 * more),
+            };
+            let steps_per_bar = now.song.steps_per_bar();
+            let new = Layout::new(pattern, steps_per_bar, view(bounds), zoom);
+            // At the end of the zoom, no more of it is kept.
+            if (new.width, new.height) == (layout.width, layout.height) {
+                return;
+            }
+            let on = event.position - bounds.origin;
+            let on = (f32::from(on.x), f32::from(on.y));
+            self.notes.scroll = Some(new.zoomed(&layout, on, from));
+            self.notes.zoom = zoom;
+            return cx.notify();
+        }
         // A wheel only goes up and down. With nothing there, or with shift, it
         // goes along the bars.
-        if x == 0.0 && (event.modifiers.shift || layout.limits().1 == 0.0) {
+        if x == 0.0 && (keys.shift || layout.limits().1 == 0.0) {
             (x, y) = (y, 0.0);
         }
-        let from = layout.clamp(self.notes.scroll);
-        self.notes.scroll = layout.clamp((from.0 - x, from.1 - y));
+        self.notes.scroll = Some(layout.clamp((from.0 - x, from.1 - y)));
         cx.notify();
     }
 
@@ -827,8 +1156,68 @@ impl Studio {
             )
     }
 
+    /// What the notes are in: the keys go to them when it has the focus.
+    fn keyed(&self, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .flex_none()
+            .key_context(ON_NOTES)
+            .track_focus(&self.notes.focus)
+            .on_action(cx.listener(Self::back))
+            .on_action(cx.listener(Self::delete_note))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
+    }
+
+    /// The line of the code that the cursor is on, to be seen while a note
+    /// changes it.
+    fn line(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let text = self.text(cx);
+        let word = self.notes.word.clone();
+        let word = word.filter(|word| text.get(word.clone()).is_some());
+        let word = word.unwrap_or(self.cursor..self.cursor);
+        let start = text[..word.start].rfind('\n').map_or(0, |at| at + 1);
+        let end = text[start..].find('\n').map_or(text.len(), |at| start + at);
+        let number = text[..start].matches('\n').count() + 1;
+        let line = &text[start..end];
+        let mut from = start + line.len() - line.trim_start().len();
+        // The word is in sight, however long the line.
+        let before = text.get(from..word.start).unwrap_or_default();
+        let far = before.char_indices().rev().nth(LINE_BEFORE);
+        let cut = far.map_or("", |(at, _)| {
+            from += at;
+            "\u{2026}"
+        });
+        let shown = format!("{cut}{}", text.get(from..end).unwrap_or_default());
+        let place = |at: usize| (at.max(from) - from + cut.len()).min(shown.len());
+        let lit = place(word.start)..place(word.end);
+        let style = HighlightStyle {
+            color: Some(colour(theme::CARBON_900)),
+            background_color: Some(colour(theme::AIR_300)),
+            ..Default::default()
+        };
+        let lit = (!lit.is_empty()).then_some((lit, style));
+        let number = div()
+            .flex_none()
+            .text_color(colour(theme::STEEL_700))
+            .child(number.to_string());
+        div()
+            .flex()
+            .flex_1()
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .gap(px(12.0))
+            .font(theme::code_font())
+            .text_size(px(13.0))
+            .text_color(colour(theme::STEEL_100))
+            .child(number)
+            .child(StyledText::new(shown).with_highlights(lit))
+    }
+
     fn notes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let view = view(Self::notes_bounds(window));
+        let bounds = self.notes_bounds(window);
+        let view = view(bounds);
+        let corners = gpui_component::window_corner_radii(window, cx);
         let small = |ink: u32| div().text_size(px(12.0)).text_color(colour(ink));
         let mut title = div()
             .h(px(TITLE))
@@ -840,9 +1229,14 @@ impl Studio {
             .bg(colour(theme::CARBON_700))
             .border_t_1()
             .border_b_1()
-            .border_color(colour(theme::LINE));
+            .border_color(colour(theme::LINE))
+            .when(self.notes.full, |title| {
+                title
+                    .rounded_tl(corners.top_left)
+                    .rounded_tr(corners.top_right)
+            });
         let space = div()
-            .h(px(NOTES))
+            .h(bounds.size.height)
             .flex_none()
             .w_full()
             .bg(colour(theme::CARBON_800));
@@ -869,7 +1263,8 @@ impl Studio {
                     .child(track.name.clone()),
             )
             .child(small(theme::STEEL_500).child(what))
-            .child(small(theme::STEEL_500).child(bars));
+            .child(small(theme::STEEL_500).child(bars))
+            .when(self.notes.full, |title| title.child(self.line(cx)));
 
         let position = self.session.position();
         let step = position.map(|(bar, step)| now.step(bar, step));
@@ -882,7 +1277,7 @@ impl Studio {
         let picture = Picture::new(
             pattern,
             layout,
-            layout.clamp(self.notes.scroll),
+            self.scrolled(&layout),
             view,
             step,
             |word| {
@@ -913,7 +1308,9 @@ impl Studio {
                 space
                     .id("notes")
                     .cursor_pointer()
+                    .when(self.notes.at_end, |space| space.cursor_col_resize())
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::press_right))
                     .on_scroll(cx.listener(Self::scroll))
                     .child(paint.size_full()),
             )
@@ -989,7 +1386,14 @@ impl Studio {
             },
         ))
         .child(key("ctrl-s", "save"))
-        .child(key("ctrl-r", "notes"))
+        .map(|line| match self.notes.full {
+            true => line
+                .child(key("ctrl/shift-scroll", "zoom"))
+                .child(key("esc", "back")),
+            false => line
+                .child(key("ctrl-r", "notes"))
+                .child(key("ctrl-shift-r", "full size")),
+        })
     }
 }
 
@@ -1014,8 +1418,9 @@ fn view(bounds: Bounds<Pixels>) -> (f32, f32) {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.notes.open && std::mem::take(&mut self.notes.follow) {
-            self.reveal(view(Self::notes_bounds(window)));
+        let Notes { open, full, .. } = self.notes;
+        if (open || full) && std::mem::take(&mut self.notes.follow) {
+            self.reveal(view(self.notes_bounds(window)));
         }
         let ink: Hsla = colour(theme::STEEL_100);
         // Square if the window is tiled, or if its corners can't be seen
@@ -1023,6 +1428,7 @@ impl Render for Studio {
         let corners = gpui_component::window_corner_radii(window, cx);
         let within = |radius: Pixels| (radius - px(theme::EDGE)).max(px(0.0));
         let studio = div()
+            .relative()
             .size_full()
             .rounded_tl(within(corners.top_left))
             .rounded_tr(within(corners.top_right))
@@ -1037,6 +1443,7 @@ impl Render for Studio {
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::play_or_stop))
             .on_action(cx.listener(Self::show_notes))
+            .on_action(cx.listener(Self::full_size))
             .on_mouse_move(cx.listener(Self::drag))
             .on_mouse_up(
                 MouseButton::Left,
@@ -1044,10 +1451,24 @@ impl Render for Studio {
             )
             .child(self.header(window, cx))
             .child(self.code())
-            .when(self.notes.open, |studio| {
-                studio.child(self.notes(window, cx))
+            .when(open && !full, |studio| {
+                studio.child(self.keyed(cx).child(self.notes(window, cx)))
             })
-            .child(self.status(window, cx));
+            // The code goes on under the roll, for its undo, and takes no less
+            // room, so that it isn't laid out again.
+            .when(open && full, |studio| {
+                studio.child(div().flex_none().h(px(TITLE + NOTES)))
+            })
+            .child(self.status(window, cx))
+            .when(full, |studio| {
+                let over = self.keyed(cx).occlude().absolute().top_0().left_0();
+                // What is under it no longer hears of the mouse.
+                let over = over.on_mouse_move(cx.listener(Self::drag)).on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.release(cx)),
+                );
+                studio.child(over.w_full().child(self.notes(window, cx)))
+            });
         div()
             .size_full()
             .p(px(theme::EDGE))
