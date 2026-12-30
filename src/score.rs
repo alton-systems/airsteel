@@ -14,6 +14,8 @@ pub const MAX_STEPS_PER_BAR: u32 = 64;
 pub const MAX_BEATS_PER_BAR: u32 = 16;
 pub const MAX_BARS_PER_PATTERN: u32 = 64;
 pub const MAX_CHORD: usize = 8;
+/// How many hits fit in a step.
+pub const MAX_ROLL: u32 = 8;
 pub const MIN_TEMPO: f64 = 20.0;
 pub const MAX_TEMPO: f64 = 400.0;
 pub const MAX_GAIN: f64 = 2.0;
@@ -116,6 +118,8 @@ pub struct Note {
     pub intensity: f32,
     /// The note before leads into this one: on a mono track, no new attack.
     pub tied: bool,
+    /// How many times it is hit, evenly within its step.
+    pub hits: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -427,11 +431,13 @@ fn within(name: &str, value: f64, min: f64, max: f64) -> Result<f32, String> {
 }
 
 /// `X`, `x` and `o` are hits, from strong to soft, and `.` a rest, one step
-/// each. Spaces are only for the eye.
+/// each. `x*3` is a roll: three hits in the one step. Spaces are only for
+/// the eye.
 fn parse_steps(text: &str) -> Result<(Vec<Note>, u32), String> {
     let mut notes = Vec::new();
     let mut step = 0u32;
-    for c in text.chars().filter(|c| !c.is_whitespace()) {
+    let mut chars = text.chars().filter(|c| !c.is_whitespace()).peekable();
+    while let Some(c) = chars.next() {
         let intensity = match c {
             'X' => Some(1.0),
             'x' => Some(0.7),
@@ -444,12 +450,26 @@ fn parse_steps(text: &str) -> Result<(Vec<Note>, u32), String> {
                 ));
             }
         };
+        let mut hits = 1;
+        if chars.next_if_eq(&'*').is_some() {
+            let digits: String =
+                std::iter::from_fn(|| chars.next_if(char::is_ascii_digit)).collect();
+            let bad =
+                |what: &str| format!("\"{c}*{digits}\" at step {}: {what}", u64::from(step) + 1);
+            if intensity.is_none() {
+                return Err(bad("a rest can't be divided"));
+            }
+            hits = number(&digits)
+                .filter(|n| (2..=MAX_ROLL).contains(n))
+                .ok_or_else(|| bad(&format!("a step is divided into 2 to {MAX_ROLL} hits")))?;
+        }
         notes.extend(intensity.map(|intensity| Note {
             step,
             pitch: 60,
             length: 1,
             intensity,
             tied: false,
+            hits,
         }));
         step += 1;
     }
@@ -516,6 +536,7 @@ fn parse_notes(text: &str) -> Result<(Vec<Note>, u32), String> {
                     length,
                     intensity: velocity as f32 / MAX_VELOCITY as f32,
                     tied: tie.is_some(),
+                    hits: 1,
                 });
             }
         }
@@ -555,6 +576,7 @@ mod tests {
             length,
             intensity: 100.0 / 127.0,
             tied: false,
+            hits: 1,
         }
     }
 
@@ -568,6 +590,34 @@ mod tests {
         assert_eq!(steps, 7);
         let hits: Vec<u32> = notes.iter().map(|n| n.step).collect();
         assert_eq!(hits, [0, 3, 4]);
+    }
+
+    #[test]
+    fn a_step_can_be_a_roll() {
+        let (notes, steps) = parse_steps("x*3 . X*8o o*2\n.").unwrap();
+        assert_eq!(steps, 6);
+        let hits: Vec<_> = notes
+            .iter()
+            .map(|n| (n.step, n.intensity, n.hits))
+            .collect();
+        assert_eq!(hits, [(0, 0.7, 3), (2, 1.0, 8), (3, 0.35, 1), (4, 0.35, 2)]);
+        for (text, says) in [
+            ("x x*1", "\"x*1\" at step 2: a step is divided into 2 to 8"),
+            ("x*0", "2 to 8"),
+            ("x*9", "2 to 8"),
+            ("x*16", "\"x*16\""),
+            ("x*99999999999", "2 to 8"),
+            ("x*", "2 to 8"),
+            ("x*x", "2 to 8"),
+            ("x*-2", "2 to 8"),
+            (".*2", "a rest can't"),
+            ("*2", "'*' at step 1"),
+            ("x*2*2", "'*' at step 2"),
+            ("x3", "'3' at step 2"),
+        ] {
+            let e = parse_steps(text).unwrap_err();
+            assert!(e.contains(says), "{text}: {e}");
+        }
     }
 
     #[test]

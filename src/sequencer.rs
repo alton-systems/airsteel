@@ -3,7 +3,7 @@
 //! score for the next. It makes no sound and reads no real clock, so a
 //! test can drive it as it likes.
 
-use crate::clock::{Clock, StepTime};
+use crate::clock::{Clock, InPair, StepTime};
 use crate::program::Program;
 use crate::score::Tempo;
 
@@ -118,13 +118,17 @@ impl Sequencer {
         }
         let program = self.current.as_deref()?;
         // Pairs are counted in the bar: an odd one ends in a step alone.
-        let off = self.step % 2 == 1;
+        let in_pair = match self.step {
+            step if step % 2 == 1 => InPair::Second,
+            step if step + 1 == program.steps_per_bar => InPair::Alone,
+            _ => InPair::First,
+        };
         let length = program.step_length(self.sample_rate);
         let start = StepStart {
             bar: self.bar,
             step: self.step,
             steps_since_start: self.bar * u64::from(program.steps_per_bar) + u64::from(self.step),
-            time: self.clock.start_step(length, off),
+            time: self.clock.start_step(length, in_pair),
             swapped,
             retired,
         };

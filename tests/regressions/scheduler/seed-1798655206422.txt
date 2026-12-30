@@ -1,0 +1,6 @@
+8000
+load 34966
+play
+run 580
+tempo 270945
+run 3971

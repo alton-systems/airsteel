@@ -2,8 +2,9 @@
 //! Turns the sequencer's steps into sound, frame by frame. Everything here
 //! runs in the audio callback: no allocation, no lock, no I/O.
 
+use crate::clock::StepTime;
 use crate::program::{Program, ProgramTrack};
-use crate::score::{MAX_TRACKS, Note, Tempo};
+use crate::score::{MAX_TRACKS, Note, Swing, Tempo};
 use crate::sequencer::{Retired, Sequencer};
 use crate::voice::VoicePool;
 
@@ -12,11 +13,38 @@ pub struct Engine {
     voices: VoicePool,
     /// The step playing, counted from bar 0.
     step: u64,
-    /// For each track, the frames until it plays this step: a swung one
-    /// plays late.
-    waiting: [Option<u64>; MAX_TRACKS],
+    /// For each track, the frames until it plays this step, and the step's
+    /// time: a swung one plays late.
+    waiting: [Option<(u64, StepTime)>; MAX_TRACKS],
+    /// For each track, the roll it is in the middle of.
+    rolls: [Option<Roll>; MAX_TRACKS],
     /// Frames rendered since the engine was made.
     frame: u64,
+}
+
+/// A step hit many times: which hit comes next, from 0, and in how many
+/// frames.
+#[derive(Clone, Copy)]
+struct Roll {
+    note: Note,
+    /// Its step's.
+    time: StepTime,
+    hit: u32,
+    left: u64,
+}
+
+impl Roll {
+    /// The hit after this one, which starts now. Each is counted from the
+    /// start of the step, so that what is rounded doesn't add up.
+    fn next(self, swing: Swing) -> Option<Self> {
+        let at = |hit| self.time.at(swing, hit, self.note.hits);
+        let hit = self.hit + 1;
+        (hit < self.note.hits).then(|| Self {
+            hit,
+            left: at(hit) - at(self.hit),
+            ..self
+        })
+    }
 }
 
 /// What happened, and on which frame, for whoever watches a render.
@@ -43,6 +71,7 @@ impl Engine {
             voices: VoicePool::new(sample_rate),
             step: 0,
             waiting: [None; MAX_TRACKS],
+            rolls: [None; MAX_TRACKS],
             frame: 0,
         }
     }
@@ -58,6 +87,7 @@ impl Engine {
     pub fn stop(&mut self) -> Retired {
         self.voices.stop();
         self.waiting = [None; MAX_TRACKS];
+        self.rolls = [None; MAX_TRACKS];
         self.sequencer.stop()
     }
 
@@ -84,7 +114,9 @@ impl Engine {
                 retire(self.start_step(&mut watch));
             }
             self.start_notes(&mut watch);
-            let next = self.waiting.iter().copied().flatten();
+            let waiting = self.waiting.iter().flatten().map(|(left, _)| *left);
+            let rolls = self.rolls.iter().flatten().map(|roll| roll.left);
+            let next = waiting.chain(rolls);
             let next = next.chain(self.sequencer.frames_to_step()).min();
             let frames = match next {
                 Some(frames) => rest
@@ -95,8 +127,11 @@ impl Engine {
             let (now, later) = rest.split_at_mut(frames);
             self.voices.render(now);
             self.sequencer.advance(frames as u64);
-            for left in self.waiting.iter_mut().flatten() {
+            for (left, _) in self.waiting.iter_mut().flatten() {
                 *left -= frames as u64;
+            }
+            for roll in self.rolls.iter_mut().flatten() {
+                roll.left -= frames as u64;
             }
             self.frame += frames as u64;
             rest = later;
@@ -123,27 +158,45 @@ impl Engine {
         self.voices.step(&start.time);
         self.step = start.steps_since_start;
         for (waiting, track) in self.waiting.iter_mut().zip(tracks) {
-            *waiting = Some(start.time.delay(track.swing));
+            *waiting = Some((start.time.delay(track.swing), start.time));
         }
         start.retired
     }
 
-    /// Starts the notes of the tracks whose time in the step has come.
+    /// Starts the notes of the tracks whose time in the step has come, and
+    /// the hits of the rolls.
     fn start_notes(&mut self, watch: &mut impl FnMut(Happening)) {
         let frame = self.frame;
         let tracks = self.sequencer.program().map_or(&[][..], |p| &p.tracks);
         for (track, playing) in tracks.iter().enumerate() {
-            if self.waiting[track].take_if(|left| *left == 0).is_none() {
-                continue;
-            }
+            let voices = &mut self.voices;
             let mut hit = false;
-            for note in playing.notes_at(self.step) {
-                hit |= self.voices.start(track, playing, note);
+            let mut start = |note: &Note| {
+                hit |= voices.start(track, playing, note);
                 watch(Happening::Note {
                     frame,
                     track,
                     note: *note,
                 });
+            };
+            let roll = &mut self.rolls[track];
+            if let Some(now) = roll.take_if(|roll| roll.left == 0) {
+                start(&now.note);
+                *roll = now.next(playing.swing);
+            }
+            if let Some((_, time)) = self.waiting[track].take_if(|(left, _)| *left == 0) {
+                // Only a tempo that has just gone up finds one here.
+                *roll = None;
+                for note in playing.notes_at(self.step) {
+                    start(note);
+                    let first = Roll {
+                        note: *note,
+                        time,
+                        hit: 0,
+                        left: 0,
+                    };
+                    *roll = first.next(playing.swing);
+                }
             }
             if hit {
                 let ducked = |t: &ProgramTrack| t.duck.is_some_and(|duck| duck.by == track);

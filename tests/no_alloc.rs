@@ -17,7 +17,8 @@ fn everything(tempo: u32, file: &str) -> String {
     let mut score = format!("tempo = {tempo}\nsteps_per_bar = 8\n");
     for drum in ["kick", "snare", "hat"] {
         score += &format!(
-            "[[track]]\nname = \"{drum}\"\ninstrument = \"{drum}\"\nsteps = \"xxxxxxxx\"\n"
+            "[[track]]\nname = \"{drum}\"\ninstrument = \"{drum}\"\nswing = 75\n\
+             steps = \"x*8 x*3 x x*2 X*7 o*8 x x*8\"\n"
         );
     }
     score +=

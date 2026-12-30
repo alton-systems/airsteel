@@ -122,6 +122,7 @@ separate.
 | `x` | a hit | 0.7 |
 | `o` | a ghost, barely there | 0.35 |
 | `.` | a rest | |
+| `x*2` to `x*8` | a roll: that many hits in the one step, as loud as each other. `X` and `o` too | as its letter |
 
 **`notes`**: words, one after the other. Each takes its length in steps,
 and the next starts where it ends.
@@ -134,6 +135,25 @@ and the next starts where it ends.
 | `36:4@90` | how hard it is played, from 1 to 127 as in MIDI; 100 if left out |
 | `36:4~` | the same note, sliding into the next one (`mono` tracks only) |
 | `.` and `.:4` | a rest, of one step and of four |
+
+A roll divides its step evenly, for the fast hi-hats of trap. When a step is
+a sixteenth, `x*2` plays thirty-seconds, `x*3` a triplet of them and `x*4`
+sixty-fourths. The next step starts where it always did:
+
+```toml
+tempo = 140
+steps_per_bar = 16
+
+[[track]]
+instrument = "hat"
+steps = "X . x . X . x*3 . X . x . X x*2 x*4 o*6"
+```
+
+With `swing`, the step swings first and is divided after. The first of a pair
+is longer, so its hits are further apart, and the second's are closer
+together. Each hit of a roll is a hit: it ducks whoever it ducks. If the
+tempo goes up in the middle of a roll, the next step may come before its last
+hits, and they don't play.
 
 How loud a hit or a note is multiplies the track's `gain`. A note's is its
 number over 127, so 100 is 0.79.
