@@ -1,0 +1,99 @@
+# 0004 — The score language
+
+2026-12-30. Accepted.
+
+## Context
+
+A score is TOML, and TOML can't say "this bar seven times, and then a fill".
+Scores will be `.airs` files, in [Ashilla](https://github.com/alton-systems/ashilla),
+ae's Lisp. [`score-language.md`](../research/score-language.md) looked at how
+seventeen others write music as code, and proposed three ways for ours: the score
+as plain data (A), today's strings with functions around them (B), and notes as
+lists (C). This is what was chosen, and why. Nothing of it is built yet.
+
+## Precedents
+
+| What | Who does it |
+|---|---|
+| A small string for the rhythm, inside a whole language | Strudel's [mini-notation](https://strudel.cc/learn/mini-notation/) in JavaScript; FoxDot's [`play("x-o-")`](https://github.com/Qirky/FoxDot#readme) in Python |
+| Time as an exact fraction | Tidal: [`type Time = Rational`](https://hackage.haskell.org/package/tidal-1.9.3/docs/Sound-Tidal-Time.html) |
+| A decimal read as a fraction | Raku: a literal with a dot and no exponent [is a `Rat`](https://docs.raku.org/type/Rat), so `3.1` is 31/10 |
+| A bar that says when it is wrong | LilyPond's [bar check](https://lilypond.org/doc/v2.24/Documentation/notation/bars), `\|` |
+| The old music goes on through a mistake | Tidal, since 1.6.0, [goes back to the pattern before](https://hackage.haskell.org/package/tidal-1.10.1/changelog) on a parse error; Sonic Pi, on a syntax error, [leaves what is running alone](https://in-thread.sonic-pi.net/t/compilation-error-while-doing-a-live-set/3941) |
+| A generated file that says so first | Go: [`// Code generated ... DO NOT EDIT.`](https://pkg.go.dev/cmd/go#hdr-Generate_Go_files_by_processing_source), before anything else |
+
+## Decisions
+
+1. **Proposal B: today's strings, and few functions around them.** `bars` puts
+   patterns together, `times` repeats one, `transpose` moves one. A string is
+   still read at a glance, which is why Strudel and FoxDot have one inside a
+   language that didn't need it, and a file starts as simple as today's score.
+   C's lists are longer (the 808's first bar goes from 36 characters to 60).
+   A alone is TOML with parentheses.
+
+   ```scheme
+   (define groove ". . . x . . X . . o . . X . . .")
+   (define fill   ". . . x . . X . . o X X X o X x")
+
+   (track "snare"
+     (instrument "snare")
+     (gain 0.43)
+     (steps (bars (times 7 groove) fill)))
+   ```
+
+2. **The functions give back the same notation.** What `bars`, `times` and
+   `transpose` return is a string that could have been typed. So the expanded
+   score, with nothing left to compute, can always be printed.
+3. **"Nothing hidden" means that.** A `define` may name a value or build a bar;
+   the printed score shows them all, and the studio shows the values beside
+   the code. It doesn't mean that a score can't compute.
+4. **Three formats, one score.** `.airs` is what people and AI write. TOML
+   stays, for the engine's tests and to play without Ashilla. JSON is for
+   programs, as in the protocol.
+5. **The front is a crate of its own, in airsteel.** It turns `.airs` into the
+   protocol's JSON: `airsteel play song.airs`. The engine never depends on
+   Ashilla, as before.
+6. **Numbers in Ashilla become exact rationals.** `0.53` is 53/100, as in Raku,
+   and `1/3` is itself. Ashilla has only integers now, and `0.53` is an unbound
+   name. Floats would be no less work, would have to be kept equal on every
+   machine, and would have no `1/3`. Tidal counts time this way for the same
+   reason, and so does our clock. It is done in Ashilla's repository, by its
+   rules; the front waits for it.
+7. **A note is a name or a number:** `a1` or `33`. Names are what people and
+   models know; numbers are what a controller sends. The front translates, and
+   the engine still takes only numbers.
+8. **Fields are in kebab-case:** `pitch-drop`, as Lisp is written. The engine's
+   name is the same with `_` for `-`, always, with no table of exceptions.
+9. **A bar of the wrong length is an error,** and the old music keeps playing.
+   The error names the track and the bar. LilyPond warns, and its manual says
+   why it matters: a wrong duration can garble a whole score. Models read
+   scores well but [don't see a wrong bar](https://arxiv.org/html/2509.23350v1),
+   so they must be told. A bar that is different on purpose, a pickup or a
+   change of metre, has to say so.
+10. **The transcriber writes the plainest form,** one string for each bar and
+    no functions, with its line with the hash of the recording first, as Go's
+    generated files start. That line is how it knows a file is its own to
+    replace.
+11. **Compressing is another step.** An AI may propose the same score with
+    `times` and `define`. The front expands both, and accepts the proposal only
+    if the two are identical. Nobody has to trust that it kept every note.
+12. **Rolls now, tuplets later.** A drum's step can be divided first (`x*3`).
+    Tuplets in melodies come later, over the same exact fractions of a step.
+
+## Consequences
+
+- The research said that fields would keep the engine's names. With 8 they
+  don't, so the front has to put the hyphens back in the engine's messages.
+- A computed string has no place in the file. An error in one can name the
+  track, the bar and the step, and show the printed bar, but not the line.
+- The engine checks that a pattern is a whole number of bars. It can't see one
+  bar short and the next one long: 9 is the front's work, in `bars`.
+- Every bar of a score has the same `steps_per_bar`. A pickup can be written
+  with rests, but a change of metre needs the engine to learn it first.
+- A pattern has at most 64 bars, and functions unroll to them.
+
+## Left for later
+
+- How a bar says that it is different on purpose.
+- Tuplets in melodies, and `every` and `euclid`, if they are missed.
+- `track`, `field` and `step` beside `message` in the protocol's errors.
