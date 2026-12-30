@@ -169,6 +169,30 @@ fn notes_have_names_or_numbers() {
     );
 }
 
+#[test]
+fn notes_keep_their_spelling() {
+    for (notes, printed) in [
+        // As written.
+        ("\"bb3 eb4 c#4 .\"", "bb3 eb4 c#4 ."),
+        ("\"cb4 b#3 C#4+eb3 58\"", "cb4 b#3 C#4+eb3 58"),
+        ("(transpose 2 (transpose -2 \"cb4:4\"))", "cb4:4"),
+        // Moved: flats stay flats, and numbers numbers.
+        ("(transpose 2 \"bb3:4\")", "c4:4"),
+        ("(transpose 1 \"eb4:4\")", "e4:4"),
+        ("(transpose 5 \"bb3 a#3 f3 58\")", "eb4 d#4 a#3 63"),
+        // A chord is spelled as one, unless it was written with both.
+        ("(transpose 3 \"eb3+g3+c4:4\")", "gb3+bb3+eb4:4"),
+        ("(transpose 2 \"c#4+ab3:4\")", "d#4+bb3:4"),
+    ] {
+        let expanded = song(&bass(notes)).to_string();
+        assert!(
+            expanded.contains(&format!("(notes \"{printed}\")")),
+            "{notes}: {expanded}"
+        );
+        assert_eq!(song(&expanded).to_string(), expanded);
+    }
+}
+
 // ---- where each word came from ----
 
 /// The way through functions, as text: `bars 1, pattern 2`.
