@@ -13,6 +13,7 @@ from airsteel_transcribe.output import STARTS
 from airsteel_transcribe.score import MAX_BARS, Airs, Toml, header, whole_bars
 
 from . import BPM, Case, in_numbers, read_forms, room, sing
+from .tunes import TUNES
 
 # The A is held over a bar line, and the last note over a whole bar.
 TUNE = [(55, 4), (58, 4), (None, 4), (57, 8), (61, 4), (62, 4), (53, 36)]
@@ -31,6 +32,31 @@ class Both(Case):
         tempo, steps, (track, name, *fields) = read_forms(text)
         self.assertEqual((tempo, steps), (["tempo", 128.5], ["steps-per-bar", 16]))
         self.assertEqual((track, name, fields[0]), ("track", "melody", ["instrument", "synth"]))
+
+    def test_the_comments_name_notes_as_the_score_does(self):
+        tune = [(57 + pitch, round(beats * 2)) for pitch, beats in TUNES["Twinkle"][1]]
+        # In A major, the second A nearer to B flat, and a long E flat that is meant.
+        tune[1] = (57.65, 2)
+        tune.insert(28, (63, 6))
+        wave = sing([(pitch, steps, 0.4) for pitch, steps in tune], voice=True)
+        path = self.record("tune.wav", room(wave, np.random.default_rng(1)))
+        for ending, mark, sung, written, meant in (
+            ("airs", ";", "bb3", "a3", "eb4"),
+            ("toml", "#", "58", "57", "63"),
+        ):
+            out = self.folder / f"tune.{ending}"
+            printed = self.run_tool("melody", path, "--bpm", BPM, "-o", out)
+            lines = [line for line in printed.splitlines() if line.startswith(("Moved", "Kept"))]
+            self.assertEqual(len(lines), 2, printed)
+            self.assertRegex(
+                lines[0], rf"^Moved: bar 1, step 3, {sung} to {written}, by -\d\d cents\.$"
+            )
+            self.assertRegex(
+                lines[1],
+                rf"^Kept out of the scale: bar \d, step \d+, {meant}, held and steady\.$",
+            )
+            for line in lines:
+                self.assertIn(f"\n{mark} {line}\n", out.read_text())
 
     def test_the_analysis_names_the_one_it_is_of(self):
         path = self.record_tune()

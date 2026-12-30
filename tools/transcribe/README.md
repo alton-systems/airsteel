@@ -111,12 +111,13 @@ Room noise 24 dB under the voice: low enough to leave.
 Ignored 2 barks: 1.8 s, 6.0 s.
 Dynamics: compressed, played from 72 to 120 of 127.
 Key: f-major 88%, then f-major-pentatonic 9% and bb-major 2%.
-Moved: bar 1, step 3, 58 to 57, by -65 cents.
-Kept out of the scale: bar 4, step 9, 63, held and steady.
+Moved: bar 1, step 3, bb3 to a3, by -65 cents.
+Kept out of the scale: bar 4, step 9, eb4, held and steady.
 ```
 
-The same is in the score, as comments, with every note that was moved. The lines
-before the key are about the recording and the dynamics: see "What is cleaned" below.
+The same is in the score, as comments, with every note that was moved. Notes are
+named as the score has them: in a `.toml`, `58 to 57`. The lines before the key
+are about the recording and the dynamics: see "What is cleaned" below.
 
 - **Under 70% it doesn't move anything to a scale.** It writes the nearest
   semitones and says so. A few notes, or a scale whose sixth or seventh was

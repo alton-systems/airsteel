@@ -85,12 +85,13 @@ def melody(args):
         raise Problem(error) from None
     grid = Grid(args.bpm, args.grid)
     take = melody.transcribe(audio.load(args.audio), grid, asked, args.dynamics)
-    text = melody.write(score.form(args.output), take, grid, args.instrument, args.audio.name)
+    form = score.form(args.output)
+    text = melody.write(form, take, grid, args.instrument, args.audio.name)
     lines = [
         f"{len(take.notes)} notes; you sang {cents(take.off)} from A = 440 Hz, corrected",
         *take.report,
         melody.about_the_key(take),
-        *melody.about_the_notes(take, grid),
+        *melody.about_the_notes(take, grid, form.pitch),
     ]
     beside = analysis.write(take, grid, args.audio, args.output, output.seal(text)[1])
     return [text, beside], "\n".join(lines)
