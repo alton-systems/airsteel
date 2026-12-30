@@ -26,7 +26,7 @@ simply as possible, says what should have happened:
 | a swap is at the first bar after its load, and nowhere else |
 | at most 64 voices sound, and none 11 ms or so after a stop |
 | every sample of the output is a number from -1 to 1 |
-| the bars reported are the bars played |
+| the steps reported are the steps played, each with the id of its score |
 | every program sent comes back to be freed, once |
 | a full command queue refuses, and only a full one |
 

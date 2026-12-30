@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use airsteel_engine::engine::Happening;
+use airsteel_engine::link::Step;
 use airsteel_engine::program::Program;
 use airsteel_engine::protocol::{Request, read_line};
 use airsteel_engine::sample::{SampleBank, decode_wav};
@@ -57,8 +58,9 @@ const BASS_808: &str = "tempo = 130\nsteps_per_bar = 8\nswing = 60\n[[track]]\n\
      duck_release = 0.1\nnotes = \"33:3@110~ 36:2 .:2 40~\"\n\
      [[track]]\nname = \"kick\"\ninstrument = \"kick\"\nsteps = \"X.o*3xX*8...\"\n";
 
-const REQUESTS: [&str; 5] = [
+const REQUESTS: [&str; 6] = [
     r#"{"v":1,"type":"load","score":{"tempo":120,"steps_per_bar":4,"track":[{"instrument":"kick","steps":"x..."},{"instrument":"synth","wave":"sine","notes":"60+64:2@90 . 36","gain":0.5}]}}"#,
+    r#"{"v":1,"type":"load","id":7,"score":{"tempo":90,"steps_per_bar":2}}"#,
     r#"{"v":1,"type":"play"}"#,
     r#"{"v":1,"type":"stop"}"#,
     r#"{"v":1,"type":"tempo","bpm":99.5}"#,
@@ -177,7 +179,7 @@ fn check_request(bytes: &[u8]) {
     let mut input = bytes;
     while let Some(line) = read_line(&mut input).unwrap() {
         match line.and_then(|line| Request::parse(&line)) {
-            Ok(Request::Load(score)) => check_parsed(Ok(score)),
+            Ok(Request::Load { score, .. }) => check_parsed(Ok(score)),
             Ok(_) => {}
             Err(message) => assert!(!message.trim().is_empty(), "an error with no message"),
         }
@@ -277,10 +279,16 @@ struct ExpectedTrack {
 /// What the engine should be playing, kept apart from its own code.
 #[derive(Clone)]
 struct Expected {
+    /// Half of the scores are loaded with one: those of an even seed.
+    id: Option<u64>,
     milli_bpm: u32,
     beats: u32,
     steps_per_bar: u32,
     tracks: Vec<ExpectedTrack>,
+}
+
+fn id_of(seed: u64) -> Option<u64> {
+    seed.is_multiple_of(2).then_some(seed)
 }
 
 /// A random score, as its text and as what the text means.
@@ -386,6 +394,7 @@ fn made_up(seed: u64) -> (String, Expected) {
         });
     }
     let expected = Expected {
+        id: id_of(seed),
         milli_bpm,
         beats,
         steps_per_bar,
@@ -465,7 +474,7 @@ impl Model {
                 (self.frame..end).contains(&frame),
                 "{happening:?}, outside its callback"
             );
-            let (bar, step, swapped) = match *happening {
+            let (id, bar, step, swapped) = match *happening {
                 Happening::Note { track, note, .. } => {
                     // Tracks that swing apart take turns; within a track
                     // the notes keep their order.
@@ -492,8 +501,12 @@ impl Model {
                     continue;
                 }
                 Happening::Step {
-                    bar, step, swapped, ..
-                } => (bar, step, swapped),
+                    id,
+                    bar,
+                    step,
+                    swapped,
+                    ..
+                } => (id, bar, step, swapped),
             };
             // A roll in a long step goes on after the next one starts.
             for due in &self.due {
@@ -520,6 +533,7 @@ impl Model {
                 self.current = self.pending.take();
             }
             let score = self.current.as_ref().expect("playing needs a score");
+            assert_eq!(id, score.id, "the step of another score");
             let length = 60_000.0 * f64::from(score.beats) * f64::from(self.rate)
                 / (f64::from(score.milli_bpm) * f64::from(score.steps_per_bar));
 
@@ -592,7 +606,8 @@ fn session(rate: u32, actions: &[Action]) {
         let sent = match *action {
             Action::Load(seed) => {
                 let score = Score::from_toml(&made_up(seed).0).unwrap();
-                let program = Program::new(&score, &mut rig.bank).unwrap();
+                let mut program = Program::new(&score, &mut rig.bank).unwrap();
+                program.id = id_of(seed);
                 rig.controller.load(program)
             }
             Action::Play => rig.controller.play(),
@@ -623,15 +638,19 @@ fn session(rate: u32, actions: &[Action]) {
                     "voices left sounding after a stop"
                 );
 
-                let bars: Vec<u64> = std::iter::from_fn(|| rig.controller.next_bar()).collect();
-                let logged: Vec<u64> = log
+                let steps: Vec<Step> = std::iter::from_fn(|| rig.controller.next_step()).collect();
+                let logged: Vec<Step> = log
                     .iter()
                     .filter_map(|h| match h {
-                        Happening::Step { bar, step: 0, .. } => Some(*bar),
-                        _ => None,
+                        Happening::Step { id, bar, step, .. } => Some(Step {
+                            id: *id,
+                            bar: *bar,
+                            step: *step,
+                        }),
+                        Happening::Note { .. } => None,
                     })
                     .collect();
-                assert_eq!(bars, logged, "the bars reported");
+                assert_eq!(steps, logged, "the steps reported");
 
                 freed += rig.controller.free_retired();
                 rig.bank.free_unused();
@@ -795,6 +814,7 @@ fn the_model_notices_a_difference() {
     assert!(play(&|_| {}));
     assert!(!play(&|m| m.apply(Action::Tempo(99_000))));
     assert!(!play(&|m| m.apply(Action::Load(8))));
+    assert!(!play(&|m| m.current.as_mut().unwrap().id = Some(8)));
     assert!(!play(&|m| m.playing = false));
     assert!(!play(&|m| m.next += 2.0));
     assert!(!play(&|m| m.step += 1));

@@ -13,7 +13,7 @@ const COMMANDS: usize = 64;
 /// One callback can take every command waiting, even if each retires a
 /// program, and still have the room `take_commands` asks for.
 const RETIRED: usize = COMMANDS + 2;
-const BARS: usize = 1024;
+const STEPS: usize = 1024;
 /// Frames rendered at a time, whatever size the device asks for.
 const BLOCK: usize = 256;
 
@@ -34,34 +34,42 @@ impl std::fmt::Display for Busy {
     }
 }
 
+/// A step that started, both counting from 0, and the id of its program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Step {
+    pub id: Option<u64>,
+    pub bar: u64,
+    pub step: u32,
+}
+
 pub struct Controller {
     commands: Producer<Command>,
-    bars: Consumer<u64>,
+    steps: Consumer<Step>,
     retired: Consumer<Box<Program>>,
 }
 
 pub struct Callback {
     engine: Engine,
     commands: Consumer<Command>,
-    bars: Producer<u64>,
+    steps: Producer<Step>,
     retired: Producer<Box<Program>>,
     block: Box<[[f32; 2]; BLOCK]>,
 }
 
 pub fn link(sample_rate: u32) -> (Controller, Callback) {
     let (commands_in, commands_out) = RingBuffer::new(COMMANDS);
-    let (bars_in, bars_out) = RingBuffer::new(BARS);
+    let (steps_in, steps_out) = RingBuffer::new(STEPS);
     let (retired_in, retired_out) = RingBuffer::new(RETIRED);
     (
         Controller {
             commands: commands_in,
-            bars: bars_out,
+            steps: steps_out,
             retired: retired_out,
         },
         Callback {
             engine: Engine::new(sample_rate),
             commands: commands_out,
-            bars: bars_in,
+            steps: steps_in,
             retired: retired_in,
             block: Box::new([[0.0; 2]; BLOCK]),
         },
@@ -90,9 +98,9 @@ impl Controller {
         self.commands.push(command).map_err(|_| Busy)
     }
 
-    /// The next bar that started, counting from 0.
-    pub fn next_bar(&mut self) -> Option<u64> {
-        self.bars.pop().ok()
+    /// The next step that started.
+    pub fn next_step(&mut self) -> Option<Step> {
+        self.steps.pop().ok()
     }
 
     /// Frees the programs the audio thread is done with, and says how many.
@@ -122,14 +130,14 @@ impl Callback {
         self.take_commands();
         for out in out.chunks_mut(BLOCK * channels) {
             let block = &mut self.block[..out.len() / channels];
-            let bars = &mut self.bars;
+            let steps = &mut self.steps;
             let retired = &mut self.retired;
             self.engine.render(
                 block,
                 |happening| {
-                    if let Happening::Step { bar, step: 0, .. } = happening {
-                        // With nobody reading, bars go unreported.
-                        let _ = bars.push(bar);
+                    if let Happening::Step { id, bar, step, .. } = happening {
+                        // With nobody reading, steps go unreported.
+                        let _ = steps.push(Step { id, bar, step });
                     }
                     watch(happening);
                 },

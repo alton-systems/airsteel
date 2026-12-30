@@ -94,7 +94,7 @@ fn the_messages_in_the_docs_are_good() {
     let [requests, replies] = docs[..] else {
         panic!("requests and replies in docs/protocol.md")
     };
-    assert_eq!(requests.lines().count(), 4);
+    assert_eq!(requests.lines().count(), 5);
     for line in requests.lines() {
         Request::parse(line).unwrap();
     }
@@ -110,6 +110,11 @@ fn the_messages_in_the_docs_are_good() {
             }),
         },
         Reply::Bar { bar: 1 },
+        Reply::Step {
+            id: 7,
+            bar: 1,
+            step: 1,
+        },
         Reply::Error {
             message: "no score loaded yet".into(),
         },

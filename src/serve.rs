@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::time::Duration;
 
 use crate::device;
-use crate::link::Controller;
+use crate::link::{Controller, Step};
 use crate::program::Program;
 use crate::protocol::{Reply, Request, read_line};
 use crate::sample::SampleBank;
@@ -31,12 +31,13 @@ impl Session {
     /// On an error nothing changed: what was playing still is.
     pub fn handle(&mut self, line: &str) -> Result<(), String> {
         let request = Request::parse(line)?;
-        if !self.loaded && !matches!(request, Request::Load(_)) {
+        if !self.loaded && !matches!(request, Request::Load { .. }) {
             return Err("no score loaded yet".into());
         }
         match request {
-            Request::Load(score) => {
-                let program = Program::new(&score, &mut self.bank)?;
+            Request::Load { score, id } => {
+                let mut program = Program::new(&score, &mut self.bank)?;
+                program.id = id;
                 self.controller.load(program).map_err(|e| e.to_string())?;
                 self.loaded = true;
                 Ok(())
@@ -48,13 +49,22 @@ impl Session {
     }
 
     /// To call often: frees what the audio thread is done with, and gives
-    /// the bars that started, counting from 1.
-    pub fn poll(&mut self) -> Vec<u64> {
+    /// what to say of the steps that started: the bars, and each step of a
+    /// score that was loaded with an id.
+    pub fn poll(&mut self) -> Vec<Reply> {
         if self.controller.free_retired() > 0 {
             self.bank.free_unused();
         }
-        std::iter::from_fn(|| self.controller.next_bar())
-            .map(|bar| bar + 1)
+        std::iter::from_fn(|| self.controller.next_step())
+            .flat_map(|Step { id, bar, step }| {
+                let (bar, first) = (bar + 1, step == 0);
+                let step = step + 1;
+                [
+                    first.then_some(Reply::Bar { bar }),
+                    id.map(|id| Reply::Step { id, bar, step }),
+                ]
+            })
+            .flatten()
             .collect()
     }
 }
@@ -97,8 +107,8 @@ pub fn serve(buffer: Option<u32>) -> Result<(), String> {
             Err(RecvTimeoutError::Timeout) => false,
             Err(RecvTimeoutError::Disconnected) => true,
         };
-        for bar in session.poll() {
-            say(Reply::Bar { bar })?;
+        for reply in session.poll() {
+            say(reply)?;
         }
         let count = output.take_xruns();
         if count > 0 {
@@ -141,4 +151,38 @@ fn read_stdin() -> Receiver<Result<String, String>> {
         }
     });
     receiver
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::link::link;
+
+    #[test]
+    fn a_score_with_an_id_tells_its_steps() {
+        let (controller, mut callback) = link(8_000);
+        let mut session = Session::new(controller, SampleBank::new(8_000, "."));
+        let load = |id: &str| {
+            format!(
+                r#"{{"v":1,"type":"load",{id}"score":{{"tempo":240,"steps_per_bar":2,
+                    "beats_per_bar":1,"track":[{{"instrument":"kick","steps":"x."}}]}}}}"#
+            )
+        };
+        // A bar is 2,000 frames.
+        let mut run = |session: &mut Session| {
+            callback.fill(&mut [0f32; 2_000], 1);
+            session.poll()
+        };
+        let bar = |bar| Reply::Bar { bar };
+        let step = |id, bar, step| Reply::Step { id, bar, step };
+
+        session.handle(&load("")).unwrap();
+        session.handle(r#"{"v":1,"type":"play"}"#).unwrap();
+        assert_eq!(run(&mut session), [bar(1)]);
+        // The one that waits is told only once it plays.
+        session.handle(&load(r#""id":7,"#)).unwrap();
+        assert_eq!(run(&mut session), [bar(2), step(7, 2, 1), step(7, 2, 2)]);
+        session.handle(&load(r#""id":0,"#)).unwrap();
+        assert_eq!(run(&mut session), [bar(3), step(0, 3, 1), step(0, 3, 2)]);
+    }
 }
