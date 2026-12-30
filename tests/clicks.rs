@@ -103,3 +103,33 @@ fn a_stolen_voice_does_not_click() {
     let jump = rig.biggest_jump(1..150_000);
     assert!(jump < THRESHOLD, "a jump of {jump}");
 }
+
+#[test]
+fn a_mono_note_cut_by_the_next_does_not_click() {
+    let score = pad("33:1 34:1 33:1 36:1", "sine");
+    let play = |more: &str| {
+        let mut rig = Rig::new(RATE);
+        rig.load(&format!("{score}\n{more}"));
+        rig.controller.play().unwrap();
+        rig.run(RATE as usize * 3, 256);
+        rig.biggest_jump(1..RATE as usize * 3)
+    };
+    let steady = play("");
+    let cut = play("mono = true").max(play("mono = true\nglide = 0"));
+    // What the cut note leaves dies away in 3 ms: steeper than a sine, but
+    // no jump.
+    assert!(cut < THRESHOLD.max(steady * 1.2), "{cut}, not {steady}");
+}
+
+#[test]
+fn a_slide_does_not_click() {
+    let play = |notes: &str| {
+        let mut rig = Rig::new(RATE);
+        rig.load(&format!("{}\nmono = true\nglide = 0", pad(notes, "sine")));
+        rig.controller.play().unwrap();
+        rig.run(RATE as usize * 3, 256);
+        rig.biggest_jump(1..RATE as usize * 3)
+    };
+    let slides = play("33@127~ 45@20~ 40@90~ 45@127~");
+    assert!(slides < THRESHOLD, "a jump of {slides}");
+}

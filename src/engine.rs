@@ -116,6 +116,9 @@ impl Engine {
             step: start.step,
             swapped: start.swapped,
         });
+        if start.swapped || start.steps_since_start == 0 {
+            self.voices.new_program();
+        }
         self.voices.step(&start.time);
         self.step = start.steps_since_start;
         let tracks = self.sequencer.program().map_or(&[][..], |p| &p.tracks);
@@ -134,8 +137,7 @@ impl Engine {
                 continue;
             }
             for note in playing.notes_at(self.step) {
-                let gains = [playing.left, playing.right].map(|gain| gain * note.intensity);
-                self.voices.start(playing, note, gains);
+                self.voices.start(track, playing, note);
                 watch(Happening::Note {
                     frame,
                     track,

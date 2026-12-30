@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::clock::StepLength;
 use crate::sample::{Sample, SampleBank};
-use crate::score::{Adsr, Instrument, Note, Score, Swing, Tempo, Wave};
+use crate::score::{Instrument, Note, Score, Swing, Synth, Tempo};
 
 #[derive(Debug)]
 pub struct Program {
@@ -28,7 +28,7 @@ pub struct ProgramTrack {
 
 #[derive(Debug, Clone)]
 pub enum Sound {
-    Synth { wave: Wave, envelope: Adsr },
+    Synth(Synth),
     Kick,
     Snare,
     Hat,
@@ -44,10 +44,7 @@ impl Program {
             .iter()
             .map(|track| {
                 let sound = match &track.instrument {
-                    Instrument::Synth { wave, envelope } => Sound::Synth {
-                        wave: *wave,
-                        envelope: *envelope,
-                    },
+                    Instrument::Synth(synth) => Sound::Synth(*synth),
                     Instrument::Kick => Sound::Kick,
                     Instrument::Snare => Sound::Snare,
                     Instrument::Hat => Sound::Hat,

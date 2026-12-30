@@ -20,6 +20,7 @@ pub const MAX_GAIN: f64 = 2.0;
 pub const MIN_SWING: f64 = 50.0;
 pub const MAX_SWING: f64 = 75.0;
 pub const MAX_ENVELOPE_SECONDS: f64 = 10.0;
+pub const MAX_PITCH_DROP: f64 = 60.0;
 /// As MIDI has it.
 pub const MAX_VELOCITY: u32 = 127;
 const DEFAULT_VELOCITY: u32 = 100;
@@ -98,15 +99,29 @@ pub struct Note {
     pub length: u32,
     /// How hard it is played, up to 1.
     pub intensity: f32,
+    /// The note before leads into this one: on a mono track, no new attack.
+    pub tied: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Instrument {
-    Synth { wave: Wave, envelope: Adsr },
+    Synth(Synth),
     Kick,
     Snare,
     Hat,
     Sample { file: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Synth {
+    pub wave: Wave,
+    pub envelope: Adsr,
+    /// If mono, how many seconds a slide takes.
+    pub glide: Option<f32>,
+    /// How many semitones over its pitch a note starts, and in how many
+    /// seconds it falls there.
+    pub pitch_drop: f32,
+    pub pitch_time: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -152,6 +167,10 @@ struct RawTrack {
     decay: Option<f64>,
     sustain: Option<f64>,
     release: Option<f64>,
+    mono: Option<bool>,
+    glide: Option<f64>,
+    pitch_drop: Option<f64>,
+    pitch_time: Option<f64>,
     file: Option<String>,
 }
 
@@ -239,6 +258,10 @@ impl RawTrack {
             ("decay", self.decay.is_some(), is_synth),
             ("sustain", self.sustain.is_some(), is_synth),
             ("release", self.release.is_some(), is_synth),
+            ("mono", self.mono.is_some(), is_synth),
+            ("glide", self.glide.is_some(), is_synth),
+            ("pitch_drop", self.pitch_drop.is_some(), is_synth),
+            ("pitch_time", self.pitch_time.is_some(), is_synth),
             (
                 "file",
                 self.file.is_some(),
@@ -247,6 +270,21 @@ impl RawTrack {
         ] {
             if given && !belongs {
                 return Err(format!("`{name}` doesn't apply to this instrument"));
+            }
+        }
+
+        let mono = self.mono == Some(true);
+        for (name, given, needs, there) in [
+            ("glide", self.glide.is_some(), "mono = true", mono),
+            (
+                "pitch_time",
+                self.pitch_time.is_some(),
+                "pitch_drop",
+                self.pitch_drop.is_some(),
+            ),
+        ] {
+            if given && !there {
+                return Err(format!("`{name}` does nothing without `{needs}`"));
             }
         }
 
@@ -269,11 +307,18 @@ impl RawTrack {
             ));
         }
 
+        if mono && notes.windows(2).any(|n| n[0].step == n[1].step) {
+            return Err("a mono track plays one note at a time, not chords".into());
+        }
+        if !mono && notes.iter().any(|n| n.tied) {
+            return Err("`~` slides between notes only with `mono = true`".into());
+        }
+
         let seconds = |name: &str, value: Option<f64>, default: f64| {
             within(name, value.unwrap_or(default), 0.0, MAX_ENVELOPE_SECONDS)
         };
         let instrument = match self.instrument {
-            RawInstrument::Synth => Instrument::Synth {
+            RawInstrument::Synth => Instrument::Synth(Synth {
                 wave: self.wave.unwrap_or(Wave::Saw),
                 envelope: Adsr {
                     attack: seconds("attack", self.attack, 0.005)?,
@@ -281,7 +326,18 @@ impl RawTrack {
                     sustain: within("sustain", self.sustain.unwrap_or(0.7), 0.0, 1.0)?,
                     release: seconds("release", self.release, 0.1)?,
                 },
-            },
+                glide: match mono {
+                    true => Some(seconds("glide", self.glide, 0.05)?),
+                    false => None,
+                },
+                pitch_drop: within(
+                    "pitch_drop",
+                    self.pitch_drop.unwrap_or(0.0),
+                    0.0,
+                    MAX_PITCH_DROP,
+                )?,
+                pitch_time: seconds("pitch_time", self.pitch_time, 0.05)?,
+            }),
             RawInstrument::Kick => Instrument::Kick,
             RawInstrument::Snare => Instrument::Snare,
             RawInstrument::Hat => Instrument::Hat,
@@ -333,6 +389,7 @@ fn parse_steps(text: &str) -> Result<(Vec<Note>, u32), String> {
             pitch: 60,
             length: 1,
             intensity,
+            tied: false,
         }));
         step += 1;
     }
@@ -340,22 +397,29 @@ fn parse_steps(text: &str) -> Result<(Vec<Note>, u32), String> {
 }
 
 /// Words one after the other: `36` (one step), `36:4` (four steps),
-/// `60+64+67:4` (a chord), `36:4@90` (played harder or softer), `.` (a
-/// rest), `.:4` (a longer one).
+/// `60+64+67:4` (a chord), `36:4@90` (played harder or softer), `36:4~`
+/// (sliding into the next), `.` (a rest), `.:4` (a longer one).
 fn parse_notes(text: &str) -> Result<(Vec<Note>, u32), String> {
     let longest = MAX_BARS_PER_PATTERN * MAX_STEPS_PER_BAR;
     let mut notes: Vec<Note> = Vec::new();
     let mut step = 0u32;
+    // The last word, if it slides into the next.
+    let mut tie = None;
+    let slides_nowhere = |word: &str| format!("{word:?}: `~` needs a note right after");
     for word in text.split_whitespace() {
         let bad = |what: &str| format!("{word:?}: {what}");
-        let (what, velocity) = match word.split_once('@') {
+        let (note, slides) = match word.strip_suffix('~') {
+            Some(note) => (note, true),
+            None => (word, false),
+        };
+        let (what, velocity) = match note.split_once('@') {
             Some((what, velocity)) => (
                 what,
                 number(velocity)
                     .filter(|n| (1..=MAX_VELOCITY).contains(n))
                     .ok_or_else(|| bad(&format!("the intensity must be 1 to {MAX_VELOCITY}")))?,
             ),
-            None => (word, DEFAULT_VELOCITY),
+            None => (note, DEFAULT_VELOCITY),
         };
         let (pitches, length) = match what.split_once(':') {
             Some((pitches, length)) => (
@@ -368,7 +432,10 @@ fn parse_notes(text: &str) -> Result<(Vec<Note>, u32), String> {
         };
         if pitches == "." {
             if what != word {
-                return Err(bad("a rest has no intensity"));
+                return Err(bad("a rest has no intensity and doesn't slide"));
+            }
+            if let Some(tie) = tie {
+                return Err(slides_nowhere(tie));
             }
         } else {
             let chord_start = notes.len();
@@ -388,12 +455,21 @@ fn parse_notes(text: &str) -> Result<(Vec<Note>, u32), String> {
                     pitch,
                     length,
                     intensity: velocity as f32 / MAX_VELOCITY as f32,
+                    tied: tie.is_some(),
                 });
             }
         }
+        tie = slides.then_some(word);
         step += length;
         if step > longest {
             return Err(format!("the pattern is over {longest} steps long"));
+        }
+    }
+    if let Some(tie) = tie {
+        // The pattern repeats: its end slides into its start.
+        match notes.first_mut() {
+            Some(first) if first.step == 0 => first.tied = true,
+            _ => return Err(slides_nowhere(tie)),
         }
     }
     Ok((notes, step))
@@ -418,6 +494,7 @@ mod tests {
             pitch,
             length,
             intensity: 100.0 / 127.0,
+            tied: false,
         }
     }
 
@@ -443,6 +520,35 @@ mod tests {
             levels(parse_notes("36@1 36:2@127 36+40:1@64 36").unwrap()),
             [1.0, 127.0, 64.0, 64.0, 100.0].map(|v| v / 127.0)
         );
+    }
+
+    #[test]
+    fn a_tie_is_told_by_the_note_after() {
+        let tied = |text: &str| -> Vec<bool> {
+            let (notes, _) = parse_notes(text).unwrap();
+            notes.iter().map(|n| n.tied).collect()
+        };
+        assert_eq!(tied("36:3@90~ 38~ 40 . 41"), [false, true, true, false]);
+        // Around the end of the pattern.
+        assert_eq!(tied("36 38~"), [true, false]);
+        assert_eq!(tied("36:4~"), [true]);
+    }
+
+    #[test]
+    fn a_field_that_would_do_nothing_is_refused() {
+        for (lines, says) in [
+            ("notes = \"36~ 38\"", "mono"),
+            ("notes = \"36 38\"\nglide = 0.1", "mono"),
+            ("notes = \"36 38\"\nmono = false\nglide = 0.1", "mono"),
+            ("notes = \"36 38+40\"\nmono = true", "chords"),
+            ("notes = \"36 38\"\npitch_time = 0.1", "pitch_drop"),
+            ("notes = \"36 38\"\npitch_drop = -1", "pitch_drop"),
+        ] {
+            let e = error(&format!(
+                "tempo = 120\nsteps_per_bar = 2\n[[track]]\ninstrument = \"synth\"\n{lines}"
+            ));
+            assert!(e.contains(says), "{e}");
+        }
     }
 
     #[test]
@@ -483,6 +589,13 @@ mod tests {
             "36@90@90",
             ".@90",
             ".:4@90",
+            ".~",
+            "36~ .",
+            ". 36~",
+            "36~~",
+            "36~:2",
+            "36~@90",
+            "~",
         ] {
             assert!(parse_notes(text).is_err(), "{text}");
         }
