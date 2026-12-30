@@ -1,0 +1,37 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; What a score can use besides Ashilla itself. Nothing is worked out here:
+; each call is written down, in order, and the front takes the list after
+; each form. A pattern that a function made is only a number, its place among
+; the uses, so the words stay in Rust, with where they came from.
+
+(define (%add item)
+  (map-set! state '%items (cons item (map-ref state '%items '()))))
+
+(define (%take)
+  (let ((items (map-ref state '%items '())))
+    (map-set! state '%items '())
+    (reverse items)))
+
+(define (%use function args)
+  (let ((id (map-ref state '%uses 0)))
+    (map-set! state '%uses (+ id 1))
+    (%add (list 'use function args))
+    (vector '%pattern id)))
+
+(define (bars . patterns) (%use 'bars patterns))
+(define (times . args) (%use 'times args))
+(define (transpose . args) (%use 'transpose args))
+
+(define (tempo . value) (%add (list 'setting 'tempo value)))
+(define (steps-per-bar . value) (%add (list 'setting 'steps-per-bar value)))
+(define (beats-per-bar . value) (%add (list 'setting 'beats-per-bar value)))
+(define (swing . value) (%add (list 'setting 'swing value)))
+
+; A macro, so that a field needs no function of its own: its name may be
+; anything, and the front says what is wrong with it.
+(define-syntax track
+  (syntax-rules ()
+    ((_ name (field value ...) ...)
+     (%add (list 'track name (list 'field value ...) ...)))
+    ((_ other ...)
+     (error "a track is written (track \"name\" (field value) ...)"))))

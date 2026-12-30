@@ -16,6 +16,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "airsteel"
+version = "0.1.0"
+dependencies = [
+ "airsteel-engine",
+ "ashilla",
+ "serde_json",
+]
+
+[[package]]
 name = "airsteel-engine"
 version = "0.1.0"
 dependencies = [
@@ -68,6 +77,11 @@ checksum = "204ddd8b860c1ff4b89d3cef1d23180caa4d0c34d34c9c2b009bc441ffb94d0f"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "ashilla"
+version = "0.0.0"
+source = "git+https://github.com/alton-systems/ashilla?rev=51bc7a4038ae6935e480e85274230ec12c97ee02#51bc7a4038ae6935e480e85274230ec12c97ee02"
 
 [[package]]
 name = "assert_no_alloc"

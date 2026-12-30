@@ -5,7 +5,7 @@ Rules for whoever works in this repository, people or AI.
 The audio engine behind airsteel, a live-coded music package for
 [ae](https://github.com/alton-systems/ae). Ashilla (ae's Lisp) describes
 music and makes a score; this engine plays the score in time. It never
-depends on ae or Ashilla. The decisions, and why, are in
+depends on ae or Ashilla: the front, a crate of its own, does. The decisions, and why, are in
 `docs/decisions/`: don't reopen one without discussing it.
 
 ## Where things are
@@ -23,6 +23,7 @@ src/device.rs     # cpal
 src/realtime.rs   # real-time priority for the audio thread
 src/pipewire.rs   # what we ask of PipeWire, and the sound card's rate
 src/protocol.rs, serve.rs, play.rs, render.rs, main.rs   # the interface
+front/            # the crate `airsteel`: .airs scores, in Ashilla, to what the engine plays
 tools/transcribe/ # a voice recording to a score; Python, apart from the engine
 ```
 
@@ -39,14 +40,16 @@ Whatever `Callback::fill` reaches (`link`, `engine`, `sequencer`,
   something starts (`tests/timing.rs`).
 - Never asks for its own priority: refused, the answer allocates. It says
   which thread it is, and the thread that opened the device asks.
-- Has no `unsafe`: `src/lib.rs` forbids it. The one use is in `main.rs`,
-  to set PipeWire's variable before there is a second thread.
+- Has no `unsafe`: `src/lib.rs` forbids it. The one use is in
+  `main.rs`, here and in `front/`, to set PipeWire's variable before there is
+  a second thread.
 - Never makes the output jump by itself (`tests/clicks.rs`).
 
 ## Rules of work
 
-- Before each commit: `cargo fmt`, `cargo clippy --all-targets -- -D
-  warnings`, `cargo test`. With a new dependency, `cargo deny check` too.
+- Before each commit: `cargo fmt --all`, `cargo clippy --workspace --all-targets
+  -- -D warnings`, `cargo test --workspace`. With a new dependency, `cargo deny
+  --workspace check` too.
   After a change to the callback or the device, `tests/soak.rs` by hand.
   For `tools/transcribe/`, its own tests (its `README.md`).
 - Only code compatible with GPL-3.0-or-later comes in, as a dependency

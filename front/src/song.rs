@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A score with every function done.
+
+use std::fmt::{self, Write};
+use std::path::Path;
+
+use airsteel_engine::score::{MAX_STEPS_PER_BAR, Score};
+use ashilla::Data;
+use serde_json::{Map, json};
+
+use crate::error::Error;
+use crate::eval::{Evaluated, Form, RawField, evaluate};
+use crate::pattern::{Arg, Kind, Made, Pattern};
+
+#[derive(Debug)]
+pub struct Song {
+    /// `tempo` and the others that aren't a track's, in order.
+    pub settings: Vec<Field>,
+    pub tracks: Vec<Track>,
+    steps_per_bar: u32,
+    /// What the engine makes of it.
+    score: Score,
+}
+
+#[derive(Debug)]
+pub struct Track {
+    pub name: String,
+    pub fields: Vec<Field>,
+    form: Form,
+}
+
+#[derive(Debug)]
+pub struct Field {
+    /// As in the file: `pitch-drop`.
+    pub name: String,
+    pub value: Value,
+}
+
+#[derive(Debug)]
+pub enum Value {
+    /// A number, a string or a boolean.
+    Plain(Data),
+    Pattern(Pattern),
+}
+
+impl Song {
+    /// Runs a score, does its functions, and has the engine check the result.
+    pub fn read(source: &str) -> Result<Self, Error> {
+        let Evaluated {
+            settings,
+            tracks,
+            made,
+        } = evaluate(source)?;
+        let mut taken: Vec<Field> = Vec::new();
+        let mut steps_per_bar = None;
+        for (field, form) in settings {
+            let field = Field::plain(field, &taken).map_err(|e| form.error(e))?;
+            if field.name == "steps-per-bar" {
+                steps_per_bar = Some(field.steps_per_bar().map_err(|e| form.error(e))?);
+            }
+            taken.push(field);
+        }
+        let steps_per_bar = steps_per_bar.ok_or_else(|| Error {
+            message: "the score needs (steps-per-bar 16), or another number".into(),
+            ..Error::default()
+        })?;
+        let tracks: Vec<Track> = tracks
+            .into_iter()
+            .map(|raw| {
+                let mut fields = Vec::new();
+                for field in raw.fields {
+                    let field =
+                        Field::new(field, &fields, &made, steps_per_bar).map_err(|e| Error {
+                            track: Some(raw.name.clone()),
+                            bar: e.bar,
+                            ..raw.form.error(e.message)
+                        })?;
+                    fields.push(field);
+                }
+                Ok(Track {
+                    name: raw.name,
+                    fields,
+                    form: raw.form,
+                })
+            })
+            .collect::<Result<_, Error>>()?;
+        let score = Score::from_json(json(&taken, &tracks))
+            .map_err(|message| from_engine(&message, source, &tracks))?;
+        Ok(Self {
+            settings: taken,
+            tracks,
+            steps_per_bar,
+            score,
+        })
+    }
+
+    pub fn read_file(path: &Path) -> Result<Self, String> {
+        let source = airsteel_engine::play::read_score(path)?;
+        Self::read(&source).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    pub fn score(&self) -> &Score {
+        &self.score
+    }
+
+    pub fn into_score(self) -> Score {
+        self.score
+    }
+
+    pub fn steps_per_bar(&self) -> u32 {
+        self.steps_per_bar
+    }
+
+    /// The `score` of the protocol's `load`.
+    pub fn to_json(&self) -> serde_json::Value {
+        json(&self.settings, &self.tracks)
+    }
+}
+
+fn json(settings: &[Field], tracks: &[Track]) -> serde_json::Value {
+    let mut score = to_object(settings);
+    let tracks: Vec<serde_json::Value> = tracks
+        .iter()
+        .map(|track| {
+            let mut object = to_object(&track.fields);
+            object.insert("name".into(), track.name.clone().into());
+            object.into()
+        })
+        .collect();
+    score.insert("track".into(), tracks.into());
+    score.into()
+}
+
+/// The one rule between the names here and the engine's.
+fn to_object(fields: &[Field]) -> Map<String, serde_json::Value> {
+    fields
+        .iter()
+        .map(|field| {
+            let value = match &field.value {
+                Value::Pattern(pattern) => json!(pattern.for_engine()),
+                Value::Plain(Data::Int(n)) => json!(n),
+                // To the nearest, as a decimal in TOML is read.
+                Value::Plain(Data::Ratio(r)) => {
+                    json!(r.numerator() as f64 / r.denominator() as f64)
+                }
+                Value::Plain(Data::Bool(b)) => json!(b),
+                Value::Plain(data) => json!(data.as_str()),
+            };
+            (field.name.replace('-', "_"), value)
+        })
+        .collect()
+}
+
+/// The same rule, the other way. In the file a field never has a `_`, so a
+/// name that has one, and isn't in the file, is a field of the engine's.
+fn from_engine(message: &str, source: &str, tracks: &[Track]) -> Error {
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut translated = String::new();
+    let mut rest = message;
+    while !rest.is_empty() {
+        let end = rest.find(|c| !is_word(c)).unwrap_or(rest.len());
+        let (word, after) = rest.split_at(end);
+        translated += &match source.contains(word) {
+            true => word.to_owned(),
+            false => word.replace('_', "-"),
+        };
+        let end = after.find(is_word).unwrap_or(after.len());
+        translated += &after[..end];
+        rest = &after[end..];
+    }
+    // `track 2 (hat): ` is how it says which.
+    let which = translated.strip_prefix("track ").and_then(|rest| {
+        let (number, _) = rest.split_once(' ')?;
+        let track = tracks.get(number.parse::<usize>().ok()?.checked_sub(1)?)?;
+        let label = format!("track {number} ({}): ", track.name);
+        Some((track, translated.strip_prefix(&label)?.to_owned()))
+    });
+    match which {
+        Some((track, message)) => Error {
+            track: Some(track.name.clone()),
+            ..track.form.error(message)
+        },
+        None => Error {
+            message: translated,
+            ..Error::default()
+        },
+    }
+}
+
+/// What is wrong with a field, and the bar if it is in a pattern.
+struct WrongField {
+    message: String,
+    bar: Option<u32>,
+}
+
+impl From<String> for WrongField {
+    fn from(message: String) -> Self {
+        Self { message, bar: None }
+    }
+}
+
+impl Field {
+    fn new(
+        raw: RawField,
+        before: &[Self],
+        made: &[Made],
+        steps_per_bar: u32,
+    ) -> Result<Self, WrongField> {
+        let kind = match raw.name.as_str() {
+            "steps" => Kind::Steps,
+            "notes" => Kind::Notes,
+            _ => return Ok(Self::plain(raw, before)?),
+        };
+        let value = raw.only_value(before)?;
+        let pattern = Arg::new(value, made.len())
+            .ok_or_else(|| format!("`{}` takes a pattern, not {value}", raw.name))?;
+        let pattern =
+            Pattern::expand(&pattern, made, kind, steps_per_bar).map_err(|wrong| WrongField {
+                bar: Some(wrong.bar),
+                message: wrong.message,
+            })?;
+        Ok(Self {
+            name: raw.name,
+            value: Value::Pattern(pattern),
+        })
+    }
+
+    fn plain(raw: RawField, before: &[Self]) -> Result<Self, String> {
+        let value = raw.only_value(before)?.clone();
+        match value {
+            Data::Int(_) | Data::Ratio(_) | Data::Bool(_) | Data::Str(_) => Ok(Self {
+                name: raw.name,
+                value: Value::Plain(value),
+            }),
+            Data::Vector(_) => Err(format!("`{}` doesn't take a pattern", raw.name)),
+            _ => Err(format!(
+                "`{}` takes a number, a string, #t or #f, not {value}",
+                raw.name
+            )),
+        }
+    }
+
+    fn steps_per_bar(&self) -> Result<u32, String> {
+        match &self.value {
+            Value::Plain(Data::Int(n)) => u32::try_from(*n).ok(),
+            _ => None,
+        }
+        .filter(|n| (1..=MAX_STEPS_PER_BAR).contains(n))
+        .ok_or_else(|| format!("`steps-per-bar` must be from 1 to {MAX_STEPS_PER_BAR}"))
+    }
+}
+
+impl RawField {
+    fn only_value(&self, before: &[Field]) -> Result<&Data, String> {
+        let name = &self.name;
+        if name.contains('_') {
+            let right = name.replace('_', "-");
+            return Err(format!("`{name}` is written `{right}` in .airs"));
+        }
+        if name == "name" {
+            return Err("the name is written first: (track \"kick\" ...)".into());
+        }
+        if before.iter().any(|field| field.name == *name) {
+            return Err(format!("`{name}` is given twice"));
+        }
+        match &self.values[..] {
+            [value] => Ok(value),
+            [] => Err(format!("`{name}` has no value")),
+            _ if name == "steps" || name == "notes" => Err(format!(
+                "`{name}` takes one pattern: put many together with (bars ...)"
+            )),
+            _ => Err(format!("`{name}` takes one value")),
+        }
+    }
+}
+
+/// The plain score: a good `.airs` file, with no function left in it.
+impl fmt::Display for Song {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for Field { name, value } in &self.settings {
+            writeln!(f, "({name} {})", printed(value, self.steps_per_bar, 0))?;
+        }
+        for track in &self.tracks {
+            write!(f, "\n(track {}", Data::str(&track.name))?;
+            for Field { name, value } in &track.fields {
+                // Where the string starts, so that its bars line up.
+                let column = name.len() + 5;
+                let value = printed(value, self.steps_per_bar, column);
+                write!(f, "\n  ({name} {value})")?;
+            }
+            writeln!(f, ")")?;
+        }
+        Ok(())
+    }
+}
+
+fn printed(value: &Value, steps_per_bar: u32, column: usize) -> String {
+    match value {
+        Value::Plain(Data::Ratio(r)) => decimal(r.numerator(), r.denominator()),
+        Value::Plain(data) => data.to_string(),
+        Value::Pattern(pattern) => {
+            let next = format!("\n{}", " ".repeat(column));
+            format!("\"{}\"", pattern.lines(steps_per_bar).join(&next))
+        }
+    }
+}
+
+/// `0.53` for 53/100. One that never ends, such as 1/3, stays a fraction.
+/// The denominator is at least 2.
+fn decimal(num: i64, den: i64) -> String {
+    let (mut left, mut twos, mut fives) = (den, 0u32, 0u32);
+    while left % 2 == 0 {
+        (left, twos) = (left / 2, twos + 1);
+    }
+    while left % 5 == 0 {
+        (left, fives) = (left / 5, fives + 1);
+    }
+    if left != 1 {
+        return format!("{num}/{den}");
+    }
+    let mut text = String::new();
+    if num < 0 {
+        text.push('-');
+    }
+    let (num, den) = (num.unsigned_abs(), den.unsigned_abs());
+    let _ = write!(text, "{}.", num / den);
+    let mut part = num % den;
+    for _ in 0..twos.max(fives) {
+        // `part` is under `den`, which is under 2^63.
+        let ten = u128::from(part) * 10;
+        let _ = write!(text, "{}", ten / u128::from(den));
+        part = (ten % u128::from(den)) as u64;
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decimals_are_printed_where_they_end() {
+        for (num, den, text) in [
+            (53, 100, "0.53"),
+            (-1, 4, "-0.25"),
+            (133_333, 1000, "133.333"),
+            (1, 20, "0.05"),
+            (1, 3, "1/3"),
+            (-7, 6, "-7/6"),
+        ] {
+            assert_eq!(decimal(num, den), text);
+        }
+        let longest = decimal(1, 1 << 62);
+        assert_eq!(longest.len(), 64);
+        assert_eq!(longest.parse::<f64>(), Ok(0.5f64.powi(62)));
+    }
+}

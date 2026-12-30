@@ -1,0 +1,507 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! An `.airs` score comes out as the plain one, each word knows where it
+//! came from, and a mistake says where it is.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use airsteel::{Error, Function, Pattern, Song, Value};
+use airsteel_engine::score::Score;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+fn read(file: impl AsRef<Path>) -> String {
+    std::fs::read_to_string(root().join(file)).unwrap()
+}
+
+fn song(source: &str) -> Song {
+    Song::read(source).unwrap_or_else(|e| panic!("{e}\n{source}"))
+}
+
+fn error(source: &str) -> Error {
+    Song::read(source).expect_err(source)
+}
+
+/// A snare with these steps, in bars of `bar`, after some definitions.
+fn snare(bar: u32, before: &str, steps: &str) -> String {
+    format!(
+        "(tempo 120)\n(steps-per-bar {bar})\n{before}\n\
+         (track \"snare\" (instrument \"snare\") (steps {steps}))\n"
+    )
+}
+
+fn bass(notes: &str) -> String {
+    format!(
+        "(tempo 120)\n(steps-per-bar 4)\n\
+         (track \"bass\" (instrument \"synth\") (notes {notes}))\n"
+    )
+}
+
+/// The pattern of the last track.
+fn pattern(song: &Song) -> &Pattern {
+    let fields = &song.tracks.last().unwrap().fields;
+    let pattern = fields.iter().find_map(|field| match &field.value {
+        Value::Pattern(pattern) => Some(pattern),
+        Value::Plain(_) => None,
+    });
+    pattern.unwrap()
+}
+
+fn plain(source: &str) -> String {
+    let song = song(source);
+    let words: Vec<String> = pattern(&song).words.iter().map(|w| w.text()).collect();
+    words.join(" ")
+}
+
+// ---- the plain score ----
+
+#[test]
+fn each_example_is_the_same_score_as_its_toml() {
+    let mut count = 0;
+    for file in std::fs::read_dir(root().join("examples")).unwrap() {
+        let file = file.unwrap().path();
+        if file.extension().is_none_or(|e| e != "airs") {
+            continue;
+        }
+        let toml = Score::from_toml(&read(file.with_extension("toml"))).unwrap();
+        assert_eq!(*song(&read(&file)).score(), toml, "{}", file.display());
+        count += 1;
+    }
+    assert!(count >= 2, "only {count} examples");
+}
+
+#[test]
+fn the_plain_score_is_the_same_music_with_no_function_left() {
+    for file in ["examples/tamborzao.airs", "examples/trap-hats.airs"] {
+        let written = song(&read(file));
+        let printed = written.to_string();
+        for function in ["(bars", "(times", "(transpose", "(define"] {
+            assert!(!printed.contains(function), "{printed}");
+        }
+        let again = song(&printed);
+        assert_eq!(again.score(), written.score());
+        assert_eq!(again.to_string(), printed, "nothing left to do");
+    }
+}
+
+#[test]
+fn it_prints_as_one_would_write_it() {
+    let source = "\
+(tempo (/ 266.666 2))
+(steps-per-bar 4)
+(define line \"a1:2 c2+e2@90 . \")
+(define dry 0.05)
+(track \"a \\\"bass\\\"\"
+  (instrument \"synth\")
+  (mono #f)
+  (gain (+ 0.5 0.03))
+  (sustain 1/3)
+  (notes (bars line (transpose -2 line) \"33:6 .:2\")))
+";
+    let expected = "\
+(tempo 133.333)
+(steps-per-bar 4)
+
+(track \"a \\\"bass\\\"\"
+  (instrument \"synth\")
+  (mono #f)
+  (gain 0.53)
+  (sustain 1/3)
+  (notes \"a1:2 c2+e2@90 .
+          g1:2 a#1+d2@90 .
+          33:6
+          .:2\"))
+";
+    assert_eq!(song(source).to_string(), expected);
+    assert_eq!(song(expected).to_string(), expected);
+}
+
+#[test]
+fn the_command_prints_it() {
+    let run = |file: &Path| {
+        let out = Command::new(env!("CARGO_BIN_EXE_airsteel"))
+            .args([Path::new("expand"), file])
+            .output()
+            .unwrap();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (out.status.success(), text(out.stdout), text(out.stderr))
+    };
+    let example = root().join("examples/tamborzao.airs");
+    let printed = song(&read(&example)).to_string();
+    assert_eq!(run(&example), (true, printed, String::new()));
+
+    let bad = Path::new(env!("CARGO_TARGET_TMPDIR")).join("bad.airs");
+    std::fs::write(&bad, snare(4, "", "\"x..\"")).unwrap();
+    let (good, printed, said) = run(&bad);
+    assert!(!good && printed.is_empty());
+    assert!(
+        said.contains("bad.airs: line 4, track \"snare\", bar 1: 3 steps, not 4"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_score_can_compute() {
+    let source = "\
+(tempo 120)
+(steps-per-bar 4)
+(define (drum name level steps-of)
+  (track name (instrument name) (gain level) (steps steps-of)))
+(for-each (lambda (name) (drum name 1/4 \"x...\")) '(\"kick\" \"snare\"))
+(begin (drum \"hat\" 0.5 \"xxxx\") (drum \"hat\" 0.5 \"o*2 . . .\"))";
+    let names: Vec<String> = song(source).tracks.into_iter().map(|t| t.name).collect();
+    assert_eq!(names, ["kick", "snare", "hat", "hat"]);
+}
+
+#[test]
+fn notes_have_names_or_numbers() {
+    assert_eq!(
+        song(&bass("\"a1 33 C#4+eb3:2@9\"")).to_json()["track"][0]["notes"],
+        "33 33 61+51:2@9"
+    );
+    assert_eq!(plain(&bass("(transpose 12 \"a1 33 .:2\")")), "a2 45 .:2");
+    assert_eq!(
+        plain(&bass("(transpose 12 (transpose -5 \"a1:4@90\"))")),
+        "e2:4@90"
+    );
+}
+
+// ---- where each word came from ----
+
+/// The way through functions, as text: `bars 1, pattern 2`.
+fn way(song: &Song, step: u64) -> Vec<(Function, u32, u32)> {
+    let origin = &pattern(song).playing(step).origin;
+    let through = origin.through.iter();
+    through.map(|t| (t.function, t.nth_use, t.copy)).collect()
+}
+
+#[test]
+fn a_bar_points_at_the_string_it_came_from() {
+    use Function::{Bars, Times};
+    let groove = ". . . x . . X . . o . . X . . .";
+    let fill = ". . . x . . X . . o X X X o X x";
+    let song = song(&snare(
+        16,
+        &format!("(define groove \"{groove}\")\n(define fill \"{fill}\")"),
+        "(bars (times 7 groove) fill)",
+    ));
+    let bar = |bar: u64| (bar - 1) * 16;
+    let string = |step: u64| &*pattern(&song).playing(step).origin.string;
+
+    assert_eq!(string(bar(8)), fill);
+    assert_eq!(way(&song, bar(8)), [(Bars, 1, 2)]);
+    assert_eq!(string(bar(3)), groove);
+    assert_eq!(way(&song, bar(3)), [(Bars, 1, 1), (Times, 1, 3)]);
+    // The pattern repeats: bar 11 is the third again.
+    assert_eq!(way(&song, bar(11)), way(&song, bar(3)));
+
+    // The very word: the sixteenth step of the fill, and the fourth of the
+    // groove.
+    let origin = &pattern(&song).playing(bar(8) + 15).origin;
+    assert_eq!(origin.within, 30..31);
+    assert_eq!(&fill[origin.within.clone()], "x");
+    let origin = &pattern(&song).playing(bar(3) + 3).origin;
+    assert_eq!(origin.within, 6..7);
+    // Until Ashilla says where a string was written.
+    assert_eq!(origin.at, None);
+}
+
+#[test]
+fn each_use_of_a_function_has_its_number() {
+    use Function::{Bars, Times, Transpose};
+    let song = song(&bass(
+        "(let ((a (times 2 \"a1 .\")))
+           (bars a (transpose 3 a) (times 1 \"c2:3 d2\")))",
+    ));
+    assert_eq!(way(&song, 2), [(Bars, 1, 1), (Times, 1, 2)]);
+    assert_eq!(
+        way(&song, 6),
+        [(Bars, 1, 2), (Transpose, 1, 1), (Times, 1, 2)]
+    );
+    assert_eq!(way(&song, 9), [(Bars, 1, 3), (Times, 2, 1)]);
+    // In the middle of a long note, that note.
+    let word = pattern(&song).playing(10);
+    assert_eq!((word.step, word.text().as_str()), (8, "c2:3"));
+    // What was written is the note before it was moved.
+    let word = pattern(&song).playing(6);
+    assert_eq!(word.text(), "c2");
+    assert_eq!(&word.origin.string[word.origin.within.clone()], "a1");
+}
+
+// ---- mistakes ----
+
+#[test]
+fn a_bar_of_the_wrong_length_is_told_by_track_and_bar() {
+    let four = "\"x...\"";
+    for (steps, bar, says) in [
+        ("\"x..\"".to_owned(), 1, "3 steps, not 4: \"x . .\""),
+        ("\"x....\"".to_owned(), 1, "5 steps, not 4"),
+        (
+            format!("(bars {four} \"x..\")"),
+            2,
+            "pattern 2 of `bars`: 3 steps",
+        ),
+        // One short and one long: together they are whole bars.
+        (
+            format!("(bars {four} \"x..\" \"x....\")"),
+            2,
+            "3 steps, not 4",
+        ),
+        (
+            format!("(bars (times 7 {four}) \"x.....\")"),
+            8,
+            "6 steps, not 4",
+        ),
+        (
+            format!("(times 3 (bars {four} \"x.\"))"),
+            2,
+            "2 steps, not 4",
+        ),
+        ("(times 3 \"x.\")".to_owned(), 1, "6 steps, not 4"),
+        (
+            "\"x... x... x\"".to_owned(),
+            3,
+            "1 step, not 4, if those before",
+        ),
+        ("(bars \"\")".to_owned(), 1, "an empty pattern"),
+    ] {
+        let e = error(&snare(4, "", &steps));
+        assert_eq!(
+            (e.track.as_deref(), e.bar),
+            (Some("snare"), Some(bar)),
+            "{e}"
+        );
+        assert!(e.message.contains(says), "{steps}: {e}");
+    }
+    // Half a bar, twice, is a whole one.
+    assert_eq!(plain(&snare(4, "", "(times 2 \"x.\")")), "x . x .");
+}
+
+#[test]
+fn an_error_names_its_form() {
+    let start = "(tempo 120)\n(steps-per-bar 4)\n";
+    for (form, says) in [
+        ("(define x (+ 1 nothing))", "unbound variable: nothing"),
+        ("(track \"a\" (instrument \"kick\")", "never closed"),
+        ("(track)", "a track is written (track"),
+        ("(track \"a\" 3)", "a track is written (track"),
+        ("(track 808 (instrument \"kick\"))", "a string, not 808"),
+        ("(gain 0.5)", "unbound variable: gain"),
+        ("(times \"x\" 3)", "(times 4 pattern)"),
+        ("(times 0 \"x\")", "a number from 1, not 0"),
+        ("(times 1/2 \"x\")", "a number from 1, not 1/2"),
+        ("(transpose 0.5 \"a1\")", "whole semitones, not 1/2"),
+        ("(transpose \"a1\")", "`transpose` got 1 values"),
+        ("(bars)", "`bars` got 0 values"),
+        ("(bars \"x\" 3)", "takes patterns, not 3"),
+        ("(tempo 100)", "`tempo` is given twice"),
+        ("(swing)", "`swing` has no value"),
+        ("(swing 50 60)", "`swing` takes one value"),
+        ("(swing car)", "takes a number"),
+    ] {
+        let e = error(&format!("{start}\n; Here:\n{form}\n(track \"b\")"));
+        assert_eq!(e.line, Some(5), "{form}: {e}");
+        assert!(e.message.contains(says), "{form}: {e}");
+        let head: String = form.chars().take(20).collect();
+        assert!(e.form.as_ref().unwrap().starts_with(&head), "{e}");
+    }
+    // Bytes are counted from the start of the file, not of the form.
+    let e = error(&format!("{start}(track \"a\""));
+    assert!(e.message.contains(&format!("byte {}", start.len())), "{e}");
+}
+
+#[test]
+fn an_error_in_a_track_names_it() {
+    for (fields, says) in [
+        ("(pitch_drop 3)", "`pitch_drop` is written `pitch-drop`"),
+        ("(name \"b\")", "the name is written first"),
+        ("(gain 1) (gain 1)", "`gain` is given twice"),
+        ("(gain (bars \"a1\"))", "`gain` doesn't take a pattern"),
+        ("(notes 33)", "`notes` takes a pattern, not 33"),
+        ("(notes \"a1:4\" \"a1:4\")", "(bars ...)"),
+        ("(steps (transpose 1 \"x...\"))", "`transpose` moves notes"),
+        ("(notes \"a1:4 h2:4\")", "\"h2:4\": a note is a name"),
+        ("(notes \"128:4\")", "a note is a name"),
+        ("(notes \"a1:0\")", "the length"),
+        ("(notes (transpose 90 \"a4:4\"))", "moved +90 semitones"),
+        ("(notes \"a1:300\")", "over 64 bars"),
+        // The engine's own checks, with the names of here.
+        (
+            "(notes \"a1:4\") (pitch-time 0.1)",
+            "`pitch-time` does nothing without `pitch-drop`",
+        ),
+        (
+            "(notes \"a1:4\") (gain 3)",
+            "`gain` must be between 0 and 2",
+        ),
+        (
+            "(notes \"a1:4\") (duck \"my_kick\")",
+            "no track is called \"my_kick\"",
+        ),
+        (
+            "(notes \"a1:4\") (duck-amount 1)",
+            "`duck-amount` does nothing without `duck`",
+        ),
+        ("(notes \"a1:4@200\")", "the intensity must be"),
+        ("(steps \"x...\")", "`steps` doesn't apply"),
+    ] {
+        let source = format!(
+            "(tempo 120)\n(steps-per-bar 4)\n(track \"a\" (instrument \"synth\") {fields})"
+        );
+        let e = error(&source);
+        assert_eq!((e.track.as_deref(), e.line), (Some("a"), Some(3)), "{e}");
+        assert!(e.message.contains(says), "{fields}: {e}");
+    }
+    let e =
+        error("(tempo 120)\n(steps-per-bar 4)\n(track \"a\" (instrument \"kick\") (pitch-dorp 3))");
+    assert!(
+        e.message.contains("`pitch-dorp`") && e.message.contains("`pitch-drop`"),
+        "{e}"
+    );
+    assert!(!e.message.contains('_'), "{e}");
+}
+
+#[test]
+fn an_error_of_the_whole_score_has_the_names_of_here() {
+    assert!(error("(tempo 120)").message.contains("(steps-per-bar 16)"));
+    assert!(error("(steps-per-bar 4)").message.contains("tempo"));
+    for n in ["0", "65", "1/2", "\"4\""] {
+        let e = error(&format!("(steps-per-bar {n})"));
+        assert!(
+            e.message.contains("`steps-per-bar` must be from 1 to 64"),
+            "{e}"
+        );
+        assert_eq!(e.line, Some(1));
+    }
+    let e = error("(tempo 120) (steps-per-bar 4) (beats-per-bar 17)");
+    assert!(e.message.contains("beats-per-bar must be between"), "{e}");
+}
+
+// ---- what a score can't do ----
+
+#[test]
+fn a_score_gets_no_capability() {
+    let start = "(tempo 120)\n(steps-per-bar 4)\n";
+    let e = error(&format!("{start}(map-ref caps 'fs)"));
+    assert!(e.line == Some(3), "{e}");
+    song(&format!(
+        "{start}(if (null? (map-keys caps)) 1 (error \"there are some\"))"
+    ));
+}
+
+#[test]
+fn a_score_that_never_ends_is_stopped() {
+    let started = Instant::now();
+    for forms in [
+        "(let loop () (loop))",
+        "(let loop ((all '())) (loop (cons 1 all)))",
+        "(let loop ((n 0)) (bars \"x...\") (loop (+ n 1)))",
+        // Twice as long at each of 60 steps.
+        "(track \"a\" (instrument \"hat\")
+           (steps (let loop ((n 0) (p \"x\")) (if (= n 60) p (loop (+ n 1) (bars p p))))))",
+        "(let loop ((n 0) (p \"x...\")) (if (= n 900) p (loop (+ n 1) (times 1 p))))",
+        "(track \"a\" (instrument \"hat\") (steps (times 4000000000 \"x\")))",
+    ] {
+        error(&format!("(tempo 120)\n(steps-per-bar 4)\n{forms}"));
+    }
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+/// Whatever the text: a score or an error with a message, never a panic.
+#[test]
+fn spoiled_scores_are_refused_or_read() {
+    let pieces = [
+        "(",
+        ")",
+        "\"",
+        "'",
+        "#",
+        "|#",
+        "#|",
+        ";",
+        "\n",
+        "\\",
+        "é",
+        "*",
+        "x*9",
+        "a1",
+        ":",
+        "~",
+        "+",
+        "@",
+        "bars",
+        "(bars ",
+        "(times 3 ",
+        "(transpose -200 ",
+        "0.1",
+        "1/0",
+        "-",
+        "%use",
+        "(%add 1)",
+        "(%add '(use bars (1)))",
+        "(%add '(track \"a\" 3))",
+        "#(%pattern 9)",
+        "state",
+    ];
+    let examples = ["examples/tamborzao.airs", "examples/trap-hats.airs"].map(read);
+    // `SplitMix64`, as in the engine's fuzzer.
+    let mut state = 0u64;
+    let mut below = |n: usize| {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % n as u64) as usize
+    };
+    let mut good = 0;
+    for _ in 0..1_500 {
+        let mut text: Vec<char> = examples[below(2)].chars().collect();
+        for _ in 0..1 + below(3) {
+            let at = below(text.len());
+            let end = (at + below(6)).min(text.len());
+            text.splice(at..end, pieces[below(pieces.len())].chars());
+        }
+        let text: String = text.into_iter().collect();
+        match Song::read(&text) {
+            Ok(song) => {
+                good += 1;
+                let again = Song::read(&song.to_string()).unwrap();
+                assert_eq!(again.score(), song.score(), "{text}");
+            }
+            Err(e) => assert!(!e.message.trim().is_empty(), "{text}"),
+        }
+    }
+    assert!(good > 50, "only {good} still good");
+}
+
+// ---- the repository ----
+
+/// The blocks of `docs/score.md` in `.airs`, which is most of them whole.
+#[test]
+fn every_airs_score_in_the_docs_is_good() {
+    let doc = read("docs/score.md");
+    let blocks: Vec<&str> = doc
+        .split("```")
+        .skip(1)
+        .step_by(2)
+        .filter_map(|block| block.strip_prefix("scheme\n"))
+        .collect();
+    assert!(blocks.len() >= 2, "only {} blocks", blocks.len());
+    for block in blocks {
+        song(block);
+    }
+}
+
+#[test]
+fn the_engine_never_depends_on_ashilla() {
+    let lock = read("Cargo.lock");
+    let engine = lock
+        .split("[[package]]")
+        .find(|p| p.contains("name = \"airsteel-engine\""))
+        .unwrap();
+    assert!(engine.contains("fundsp"));
+    assert!(!engine.contains("ashilla"));
+}

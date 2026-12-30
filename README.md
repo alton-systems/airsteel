@@ -6,14 +6,15 @@ takes a new one at the next bar without stopping.
 
 ## The split
 
-- **Ashilla**, ae's Lisp, describes the music and turns it into a score:
-  plain data. *It doesn't exist yet.*
+- **Ashilla**, ae's Lisp, describes the music, in `.airs` files. The front, in
+  [`front/`](front/), runs them and makes the score: plain data.
 - **This engine**, in Rust, plays the score on the exact frame. It knows
   nothing of Ashilla or ae.
 - **ae's package** will start the engine and speak to it over stdin and
   stdout. *It doesn't exist yet either.*
 
-Until then a score is a TOML file ([`docs/score.md`](docs/score.md)):
+A score is an `.airs` file, or in TOML, which needs no Ashilla. Both are in
+[`docs/score.md`](docs/score.md):
 
 ```toml
 tempo = 112
@@ -39,6 +40,7 @@ too, which takes ALSA's sound to it.
 cargo run --release -- play examples/drums.toml
 cargo run --release -- play examples/bass.toml
 cargo run --release -- play examples/tamborzao.toml
+cargo run --release -p airsteel -- play examples/tamborzao.airs
 ```
 
 Now change the file in an editor and save: the change comes in at the next
@@ -50,6 +52,13 @@ on. Ctrl+C stops.
 | `play score.toml` | plays, and reloads when the file changes |
 | `serve` | speaks JSON on stdin and stdout ([`docs/protocol.md`](docs/protocol.md)) |
 | `render score.toml --bars 4 -o out.wav` | writes a WAV file, with no audio device; always the same one |
+
+Those are the engine's. The front, `-p airsteel`, has two:
+
+| Command | What it does |
+|---|---|
+| `play score.airs` | the same as above, for a score in Ashilla; TOML too |
+| `expand score.airs` | prints the plain score, with every function done |
 
 `--rate 44100` changes `render`'s sample rate. On exit `play` tells the
 latency the device reported.
@@ -158,7 +167,7 @@ the machine at rest, and `AIRSTEEL_SOAK_FORCE_QUANTUM=1` adds
 
 ## Tests
 
-`cargo test` needs no audio device. It checks that notes start, end and
+`cargo test --workspace` needs no audio device. It checks that notes start, end and
 swap on the exact frame, that swaps and stops don't click, and that the
 audio callback never allocates, and it fuzzes the parsers and the
 scheduler ([`docs/fuzzing.md`](docs/fuzzing.md)).
@@ -167,7 +176,6 @@ scheduler ([`docs/fuzzing.md`](docs/fuzzing.md)).
 
 - MIDI in and out, for a controller made with a Raspberry Pi Pico
 - Effects
-- The Ashilla side: music to score
 - The ae package
 - Isolation in a sandbox
 

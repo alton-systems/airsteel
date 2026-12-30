@@ -56,7 +56,11 @@ fn every_score_in_the_docs_plays() {
 fn every_example_plays() {
     let examples = concat!(env!("CARGO_MANIFEST_DIR"), "/examples");
     for file in std::fs::read_dir(examples).unwrap() {
-        renders(&std::fs::read_to_string(file.unwrap().path()).unwrap());
+        let file = file.unwrap().path();
+        // The front has its own test for those in .airs.
+        if file.extension().is_some_and(|e| e == "toml") {
+            renders(&std::fs::read_to_string(file).unwrap());
+        }
     }
 }
 

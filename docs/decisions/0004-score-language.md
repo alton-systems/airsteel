@@ -9,7 +9,8 @@ Scores will be `.airs` files, in [Ashilla](https://github.com/alton-systems/ashi
 ae's Lisp. [`score-language.md`](../research/score-language.md) looked at how
 seventeen others write music as code, and proposed three ways for ours: the score
 as plain data (A), today's strings with functions around them (B), and notes as
-lists (C). This is what was chosen, and why. Nothing of it is built yet.
+lists (C). This is what was chosen, and why. What was
+built, and what that settled, is in the amendment at the end.
 
 ## Precedents
 
@@ -126,3 +127,31 @@ lists (C). This is what was chosen, and why. Nothing of it is built yet.
 - What dragging does to one copy alone.
 - Tuplets in melodies, and `every` and `euclid`, if they are missed.
 - `track`, `field` and `step` beside `message` in the protocol's errors.
+
+## Amendment, 2026-12-30: the front
+
+It is in `front/`, the crate `airsteel`. What was open, and what was chosen:
+
+- **`bars`, `times` and `transpose` only write down that they were called.**
+  Ashilla has no functions of the host's, nor values of its own kind. So each
+  is a line of Ashilla that notes its arguments and gives back a number, and
+  the front, in Rust, does the work on patterns whose words know where they
+  came from. That is decision 13 with nothing asked of Ashilla.
+- **A use of a function is known by its number**, in the order they ran: "the
+  second `times`". A copy counts from 1, and for `bars` it is which of its
+  patterns.
+- **The byte range waits for Ashilla.** One function, `place_of` in
+  `front/src/eval.rs`, answers where a string was written, and says that nobody
+  knows. Until then a word gives its string, its bytes in that string, and its
+  way through the functions. It isn't guessed from the text: two strings may
+  be alike.
+- **The plain score is an `.airs` file**, with one string for each pattern and
+  a line for each bar. `bars` isn't in it, since it is a function too. A note
+  written as a name is printed as one, with sharps.
+- **A decimal is printed where it ends**, and `1/3` stays `1/3`. The engine gets
+  the nearest float, the same it reads from TOML.
+- **`c4` is 60**, as `score.md` already had it. Some makers call it `c3`.
+- **A bar that is different on purpose** is still open. The engine has one
+  length for all bars, so there is nothing it could mean yet; a pickup is
+  written with rests.
+- **A field with a `_` is refused** in `.airs`: one name for each thing.

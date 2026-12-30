@@ -23,10 +23,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: ALSA's headers
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # No audio device here, and none needed.
-      - run: cargo test --locked
+      - run: cargo test --locked --workspace
       # Once more, with the limit that realtime-privileges gives on Arch.
       - name: real-time priority, where it is allowed
         run: |
@@ -68,7 +68,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: ALSA's headers
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
-      - run: cargo check --locked
+      - run: cargo check --locked --workspace
 
   licenses:
     runs-on: ubuntu-latest
@@ -77,9 +77,10 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check licenses bans sources
+          arguments: --workspace
       - name: every source file says its licence
         run: |
-          missing=$(git ls-files '*.rs' '*.toml' '*.yml' '*.py' ':!src/ported/*/*' |
+          missing=$(git ls-files '*.rs' '*.toml' '*.yml' '*.py' '*.airs' '*.ashl' ':!src/ported/*/*' |
             xargs -r grep -L 'SPDX-License-Identifier: GPL-3.0-or-later' || true)
           test -z "$missing" || { echo "No SPDX line: $missing"; exit 1; }
       # Ports of GPL-3.0-only code (docs/decisions/0002-licence.md).
@@ -100,6 +101,7 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check advisories
+          arguments: --workspace
 
   # CONTRIBUTING.md. The checkout is GitHub's test merge: main is its
   # first parent, the pull request its second.
