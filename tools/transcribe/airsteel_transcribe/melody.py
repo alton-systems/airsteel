@@ -531,8 +531,9 @@ def about_the_key(take):
     return f"Key: not sure, so plain semitones. Likeliest: {first}, {others}."
 
 
-def about_the_notes(take, grid):
-    """A line for each note that the scale moved, or that stayed out of it."""
+def about_the_notes(take, grid, name):
+    """A line for each note that the scale moved, or that stayed out of it.
+    `name` writes a pitch, as in `patterns`."""
     lines = []
     for note in take.notes if take.scale else ():
         bar, step = divmod(note.step, grid.steps_per_bar)
@@ -540,14 +541,15 @@ def about_the_notes(take, grid):
         semitone = nearest(note.sung, range(12))
         if note.pitch != semitone:
             cents = round((note.pitch - note.sung) * 100)
-            lines.append(f"Moved: {where}, {semitone} to {note.pitch}, by {cents:+d} cents.")
+            moved = f"{name(semitone)} to {name(note.pitch)}"
+            lines.append(f"Moved: {where}, {moved}, by {cents:+d} cents.")
         elif note.pitch % 12 not in take.scale.classes:
-            lines.append(f"Kept out of the scale: {where}, {note.pitch}, held and steady.")
+            lines.append(f"Kept out of the scale: {where}, {name(note.pitch)}, held and steady.")
     return lines
 
 
 def write(form, take, grid, instrument, source):
     lines = patterns(take.notes, grid, form.pitch)
-    comments = [*take.report, about_the_key(take), *about_the_notes(take, grid)]
+    comments = [*take.report, about_the_key(take), *about_the_notes(take, grid, form.pitch)]
     track = form.track("melody", {"instrument": instrument}, "notes", lines, grid.steps_per_bar)
     return score.header(form, grid, len(lines), source, comments) + "\n" + track
