@@ -54,6 +54,9 @@ on. Ctrl+C stops.
 `--rate 44100` changes `render`'s sample rate. On exit `play` tells the
 latency the device reported.
 
+To write a score with your voice, humming a melody or beatboxing, there is a
+prototype in [`tools/transcribe/`](tools/transcribe/README.md).
+
 ### Latency
 
 `play` and `serve` ask the device for 256 frames at a time: enough for a
