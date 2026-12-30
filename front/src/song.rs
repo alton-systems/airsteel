@@ -2,6 +2,7 @@
 //! A score with every function done.
 
 use std::fmt::{self, Write};
+use std::ops::Range;
 use std::path::Path;
 
 use airsteel_engine::score::{MAX_STEPS_PER_BAR, Score};
@@ -199,6 +200,19 @@ fn from_engine(message: &str, source: &str, tracks: &[Track], steps_per_bar: u32
 }
 
 impl Track {
+    /// The bytes in the file of the form that made it.
+    pub fn at(&self) -> Range<usize> {
+        self.form.at.clone()
+    }
+
+    /// Its `steps` or `notes`.
+    pub fn pattern(&self) -> Option<&Pattern> {
+        self.fields.iter().find_map(|field| match &field.value {
+            Value::Pattern(pattern) => Some(pattern),
+            Value::Plain(_) => None,
+        })
+    }
+
     /// The word that a message of the engine's is about, and what it says of
     /// it. It starts with the word, in quotes, ` at step 5: `.
     fn wrong_word<'a>(&self, message: &'a str) -> Option<(&Word, &'a str)> {
@@ -208,11 +222,11 @@ impl Track {
         let (word, rest) = message.split_once(" at step ")?;
         let (step, _) = rest.split_once(": ")?;
         let step = step.parse::<u32>().ok()?.checked_sub(1)?;
-        let pattern = self.fields.iter().find_map(|field| match &field.value {
-            Value::Pattern(pattern) => Some(pattern),
-            Value::Plain(_) => None,
-        })?;
-        let found = pattern.words.iter().find(|word| word.step == step)?;
+        let found = self
+            .pattern()?
+            .words
+            .iter()
+            .find(|word| word.step == step)?;
         Some((found, &message[word.len()..]))
     }
 }

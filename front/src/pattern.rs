@@ -130,6 +130,12 @@ impl Word {
         })
     }
 
+    /// The MIDI numbers of a note or a chord, in the order they are written.
+    /// A rest has none, and neither has a drum's step.
+    pub fn pitches(&self) -> impl ExactSizeIterator<Item = u8> {
+        self.pitches.iter().map(|pitch| pitch.midi)
+    }
+
     /// As the engine takes it, which knows only numbers.
     pub fn for_engine(&self) -> String {
         self.with(|pitch| pitch.midi.to_string())
@@ -463,6 +469,38 @@ fn parse_note(word: &str, shift: i32) -> Result<(Vec<Pitch>, String, u32), Strin
     Ok((pitches, rest.to_owned(), length))
 }
 
+/// `written` with its pitch number `index` moved `by` semitones, and the rest
+/// as it was: `a1+c2:4@90` to `a1+d2:4@90`. A name stays a name, with its flats
+/// or sharps, or else its chord's; and a number a number. `None` if there is no such pitch, if it would leave the 0 to 127
+/// there are, or if the chord has that note already.
+pub fn move_note(written: &str, index: usize, by: i32) -> Option<String> {
+    let end = written.find([':', '@', '~']).unwrap_or(written.len());
+    let (pitches, rest) = written.split_at(end);
+    let mut pitches: Vec<&str> = pitches.split('+').collect();
+    let midi = |pitch: &str| match number(pitch) {
+        Some(n) => i32::try_from(n).ok(),
+        None => parse_name(pitch),
+    };
+    let old = *pitches.get(index)?;
+    let moved = u8::try_from(midi(old)? + by).ok().filter(|n| *n <= 127)?;
+    let taken = |(i, pitch): (usize, &&str)| i != index && midi(pitch) == Some(moved.into());
+    if pitches.iter().enumerate().any(taken) {
+        return None;
+    }
+    let new = match number(old) {
+        Some(_) => moved.to_string(),
+        None => {
+            let accidental =
+                accidental(old).or_else(|| pitches.iter().copied().find_map(accidental));
+            note_name(moved, accidental.unwrap_or(Accidental::Sharp))
+        }
+    };
+    if by != 0 {
+        pitches[index] = &new;
+    }
+    Some(pitches.join("+") + rest)
+}
+
 const NOT_A_NOTE: &str = "a note is a name (a1, c#4, eb3), a number from 0 to 127, or `.`";
 
 /// Digits only: `str::parse` would also take a `+`.
@@ -555,6 +593,29 @@ mod tests {
                 let name = note_name(midi, accidental);
                 assert_eq!(parse_name(&name), Some(midi.into()), "{name}");
             }
+        }
+    }
+
+    #[test]
+    fn a_note_is_moved_in_its_word() {
+        for (written, index, by, moved) in [
+            ("a1:3@110~", 0, 2, Some("b1:3@110~")),
+            ("33", 0, -1, Some("32")),
+            ("a1+c2+e2:4", 1, 1, Some("a1+c#2+e2:4")),
+            ("60+c4", 1, 12, Some("60+c5")),
+            // Put back, it is written as it was.
+            ("Eb3", 0, 0, Some("Eb3")),
+            // Another of the chord is there.
+            ("a1+c2", 0, 3, None),
+            ("c-1", 0, -1, None),
+            ("127", 0, 1, None),
+            ("a1", 1, 1, None),
+            (".:4", 0, 1, None),
+            ("bb3", 0, -2, Some("ab3")),
+            ("eb3+g3:2", 1, 1, Some("eb3+ab3:2")),
+            ("c4", 0, 1, Some("c#4")),
+        ] {
+            assert_eq!(move_note(written, index, by).as_deref(), moved, "{written}");
         }
     }
 
