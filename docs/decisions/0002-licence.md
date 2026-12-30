@@ -54,14 +54,11 @@ so it is read again then.
 | LGPL, any version | allowed: each lets its code be used under GPL-3.0 |
 | GPL-2.0-only | **refused**: it can't be combined with GPL-3.0 |
 | AGPL | **refused**: it is compatible, but its own terms would then hold for the whole program |
-| GPL-3.0-only | **case by case**: each crate is an exception of its own in `deny.toml`, with its reason |
+| GPL-3.0-only | **case by case**: each crate is an exception of its own in `deny.toml`, with its reason. For a port, see below |
 
 - **While a GPL-3.0-only part is in, the engine as a whole is GPL-3.0**, and
   can't be offered under a later GPL. Our own files stay GPL-3.0-or-later, so
   taking the part out gives "or later" back to the whole.
-- So such a part stays a crate or a library, apart from our files. It isn't
-  ported: a port keeps the original's licence, and would be a file of ours
-  under GPL-3.0-only.
 - A crate that offers a choice, such as `MIT OR GPL-2.0-only`, passes by the
   licence that is allowed.
 - `cargo deny` reads what a crate says of itself. A C library behind a crate,
@@ -69,8 +66,8 @@ so it is read again then.
 
 ## Rules for a port
 
-1. Read the licence in the file itself. If it says only "GPL version 2", or
-   says nothing, ask before going on.
+1. Read the licence in the file itself, before porting. If it says only
+   "GPL version 2", or says nothing, ask before going on.
 2. The new file starts with our SPDX line, then the original's copyright
    lines as they were, the project, the address, the commit and the file it
    came from, and that it was changed.
@@ -80,6 +77,24 @@ so it is read again then.
    rule of the audio callback: no allocation, no lock, no `unsafe`.
 5. It has tests, against the original's output where that can be had.
 6. It comes in commits of its own, that say where it is from.
+
+### A port of GPL-3.0-only code
+
+Allowed case by case, as a crate is, and kept apart:
+
+1. It lives in a folder of its own, one per project:
+   `src/ported/<project>/`. Nothing else goes there.
+2. Each file in it keeps the original's GPL-3.0-only header and credit: its
+   SPDX line is `GPL-3.0-only`, in place of ours. The other rules above hold.
+   CI checks that it is in those files, and in no others.
+3. Our own files never have GPL-3.0-only code in them. They only call it, so
+   that removing the folder, and the calls to it, gives "or later" back to the
+   whole.
+4. It is recorded here, with its reason.
+
+| Folder | From | Why |
+|---|---|---|
+| none yet | | |
 
 ## What changes for others
 
