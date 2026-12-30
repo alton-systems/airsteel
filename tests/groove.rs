@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What makes a groove, measured on the sound itself: how loud each hit is,
-//! when, how the pitch moves, and what it goes through.
+//! when, how the pitch moves, what it goes through, and what makes room.
 
 mod common;
 
@@ -312,4 +312,65 @@ fn drive_makes_a_sine_denser_and_not_taller() {
     // A sine's level is 0.71 of its peak, a square's all of it.
     assert!((clean.1 / clean.0 - 0.707).abs() < 0.01);
     assert!(driven.1 / driven.0 > 0.95);
+}
+
+/// A held note, and a silent kick that ducks it.
+fn ducked(duck: &str, kick: &str, more: &str) -> String {
+    let file = wav("ducked.wav", RATE, &vec![1.0; RATE as usize * 4]);
+    format!(
+        "tempo = 60\nsteps_per_bar = 4\n{more}\n[[track]]\ninstrument = \"sample\"\n\
+         file = \"{file}\"\ngain = 1\nsteps = \"X...\"\n{duck}\n\
+         [[track]]\nname = \"kick\"\ninstrument = \"kick\"\ngain = 0\nsteps = \"{kick}\""
+    )
+}
+
+#[test]
+fn a_kick_makes_the_other_track_drop_and_come_back() {
+    for (amount, release) in [(0.6, 0.25), (1.0, 0.05), (0.3, 0.9)] {
+        let duck = format!("duck = \"kick\"\nduck_amount = {amount}\nduck_release = {release}");
+        let out = play(&ducked(&duck, ".X.o", ""), RATE as usize * 4);
+        let (down, up) = (96.0, release * RATE as f32);
+        for (i, frame) in out.iter().enumerate() {
+            let since = match i as u32 / RATE {
+                0 | 2 => f32::INFINITY,
+                _ => (i as u32 % RATE + 1) as f32,
+            };
+            // What is left of the last dip was over long before.
+            let gone = match since {
+                s if s <= down => s / down,
+                s => (1.0 - (s - down) / up).max(0.0),
+            };
+            let expected = CENTRE * (1.0 - amount * gone);
+            assert!(
+                (frame[0] - expected).abs() < 0.001,
+                "{} at {i}, not {expected}",
+                frame[0]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_dip_starts_with_the_swung_hit() {
+    let out = play(
+        &ducked("duck = \"kick\"", ".X..", "swing = 62"),
+        RATE as usize * 2,
+    );
+    let dip = out.iter().position(|f| f[0] < CENTRE - 1e-4).unwrap();
+    let hit = swung_frame_of(1, 62_000, RATE, 60_000, 4, 4);
+    assert_eq!(dip as u64, hit);
+}
+
+#[test]
+fn a_note_slid_into_is_no_hit() {
+    let score = |tie: &str| {
+        ducked("duck = \"bass\"", "....", "")
+            + &format!(
+                "\n[[track]]\nname = \"bass\"\ninstrument = \"synth\"\nmono = true\n\
+                 gain = 0\nnotes = \". 33{tie} 36 .\""
+            )
+    };
+    let level = |tie: &str| play(&score(tie), 2 * RATE as usize + 200)[2 * RATE as usize + 150][0];
+    assert!(close(level("~"), CENTRE));
+    assert!(level("") < CENTRE * 0.4);
 }

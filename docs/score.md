@@ -104,6 +104,9 @@ Up to 64, each a `[[track]]`:
 | `pan` | from left to right | -1 to 1; 0 if left out |
 | `swing` | the track's own swing | 50 to 75; the score's if left out |
 | `drive` | how distorted | 0 to 50; 0, clean, if left out |
+| `duck` | the `name` of the track it makes room for | another track; none if left out |
+| `duck_amount` | how much of its loudness goes | 0 to 1; 0.7 if left out |
+| `duck_release` | how long it takes to come back, in seconds | 0 to 10; 0.2 if left out |
 | `steps` | the pattern of a drum or a sample | below |
 | `notes` | the pattern of a synth | below |
 
@@ -203,6 +206,28 @@ drive = 3
 steps = "X . . . . . X . . . X . . . . ."
 ```
 
+**`duck`** turns the track down each time another one hits, whatever the
+intensity of the hit: down in 2 ms, and back up in a straight line in
+`duck_release`. With `duck_amount = 1` it goes silent. A track with
+`gain = 0` isn't heard and still ducks others, so the pumping can have a
+rhythm of its own.
+
+```toml
+[[track]]
+name = "kick"
+instrument = "kick"
+steps = "X . . . . . X . . . X . . . . ."
+
+[[track]]
+instrument = "synth"
+wave = "saw"
+duck = "kick"
+duck_amount = 0.9
+duck_release = 0.25
+gain = 0.3
+notes = "45+52+57:16"
+```
+
 **A sample** takes `file`, a WAV in mono or stereo, up to 64 MiB. The
 path starts at the score's folder (in `serve`, at the folder the engine
 was started in). It is read when the score is loaded, and plays to its
@@ -214,7 +239,8 @@ error, not ignored.
 ## While it plays
 
 - A new score comes in at the next bar. What already sounds finishes; the
-  new score decides what starts.
+  new score decides what starts. A note still sounding keeps its place
+  among the new ones, but no longer slides or ducks.
 - Bars are counted from the start of play, and a swap doesn't restart
   them: a pattern of two bars stays in its place through it.
 - 64 notes sound at once, at most. One more takes the place of the

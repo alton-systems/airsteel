@@ -2,7 +2,7 @@
 //! Turns the sequencer's steps into sound, frame by frame. Everything here
 //! runs in the audio callback: no allocation, no lock, no I/O.
 
-use crate::program::Program;
+use crate::program::{Program, ProgramTrack};
 use crate::score::{MAX_TRACKS, Note, Tempo};
 use crate::sequencer::{Retired, Sequencer};
 use crate::voice::VoicePool;
@@ -116,12 +116,12 @@ impl Engine {
             step: start.step,
             swapped: start.swapped,
         });
+        let tracks = self.sequencer.program().map_or(&[][..], |p| &p.tracks);
         if start.swapped || start.steps_since_start == 0 {
-            self.voices.new_program();
+            self.voices.new_program(tracks);
         }
         self.voices.step(&start.time);
         self.step = start.steps_since_start;
-        let tracks = self.sequencer.program().map_or(&[][..], |p| &p.tracks);
         for (waiting, track) in self.waiting.iter_mut().zip(tracks) {
             *waiting = Some(start.time.delay(track.swing));
         }
@@ -136,13 +136,20 @@ impl Engine {
             if self.waiting[track].take_if(|left| *left == 0).is_none() {
                 continue;
             }
+            let mut hit = false;
             for note in playing.notes_at(self.step) {
-                self.voices.start(track, playing, note);
+                hit |= self.voices.start(track, playing, note);
                 watch(Happening::Note {
                     frame,
                     track,
                     note: *note,
                 });
+            }
+            if hit {
+                let ducked = |t: &ProgramTrack| t.duck.is_some_and(|duck| duck.by == track);
+                for (other, _) in tracks.iter().enumerate().filter(|(_, t)| ducked(t)) {
+                    self.voices.duck(other);
+                }
             }
         }
     }

@@ -53,7 +53,9 @@ const SCORES: [&str; 4] = [
 
 const BASS_808: &str = "tempo = 130\nsteps_per_bar = 8\nswing = 60\n[[track]]\n\
      name = \"808\"\ninstrument = \"synth\"\nwave = \"sine\"\nmono = true\nglide = 0.1\n\
-     pitch_drop = 24\npitch_time = 0.05\nswing = 55\ndrive = 9.5\nnotes = \"33:3@110~ 36:2 .:2 40~\"\n";
+     pitch_drop = 24\npitch_time = 0.05\nswing = 55\ndrive = 9.5\nduck = \"kick\"\nduck_amount = 1\n\
+     duck_release = 0.1\nnotes = \"33:3@110~ 36:2 .:2 40~\"\n\
+     [[track]]\nname = \"kick\"\ninstrument = \"kick\"\nsteps = \"X.oxX...\"\n";
 
 const REQUESTS: [&str; 5] = [
     r#"{"v":1,"type":"load","score":{"tempo":120,"steps_per_bar":4,"track":[{"instrument":"kick","steps":"x..."},{"instrument":"synth","wave":"sine","notes":"60+64:2@90 . 36","gain":0.5}]}}"#,
@@ -64,7 +66,7 @@ const REQUESTS: [&str; 5] = [
 ];
 
 /// What breaks parsers, and what scores and messages are made of.
-const PIECES: [&str; 45] = [
+const PIECES: [&str; 48] = [
     "0",
     "-1",
     "nan",
@@ -87,6 +89,9 @@ const PIECES: [&str; 45] = [
     "@128",
     "~",
     "drive = 50\n",
+    "duck = \"kick\"\n",
+    "duck = \"808\"\n",
+    "duck_release = 0\n",
     "mono = true\n",
     "glide = 0.5\n",
     "pitch_drop = 60\n",
@@ -289,12 +294,21 @@ fn made_up(seed: u64) -> (String, Expected) {
         percent(score_swing)
     );
     let mut tracks = Vec::new();
-    for _ in 0..rng.below(6) {
+    let count = rng.below(6);
+    for index in 0..count {
         let length = steps_per_bar * (1 + rng.below(3) as u32);
         let mut notes = Vec::new();
         let mut words = String::new();
         let instrument = rng.pick(&["synth", "synth", "kick", "snare", "hat", "sample"]);
-        let mut sound = String::new();
+        let mut sound = format!("name = \"t{index}\"\n");
+        if count > 1 && rng.below(2) == 0 {
+            let other = (index + 1 + rng.below(count - 1)) % count;
+            let (amount, release) = (rng.below(101), rng.below(100));
+            sound += &format!(
+                "duck = \"t{other}\"\nduck_amount = {}\nduck_release = 0.{release:02}\n",
+                amount as f32 / 100.0
+            );
+        }
         let mono = instrument == "synth" && rng.below(2) == 0;
         let mut tied = false;
         let mut step = 0;
@@ -733,6 +747,11 @@ fn the_model_notices_a_difference() {
     assert!(!play(&|m| m.playing = false));
     assert!(!play(&|m| m.next += 2.0));
     assert!(!play(&|m| m.step += 1));
+    assert!(!play(&|m| {
+        for track in &mut m.current.as_mut().unwrap().tracks {
+            track.swing = 100_000 - track.swing;
+        }
+    }));
     assert!(!play(&|m| {
         m.current.as_mut().unwrap().tracks.pop();
     }));
