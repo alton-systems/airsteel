@@ -23,7 +23,13 @@ from . import Problem, audio, clean, events, key, score
 HOP = 128  # samples between two looks at the melody, 6 ms
 FRAMES = audio.RATE / HOP  # in a second
 ANOTHER = 0.75  # semitones from what is held to another note; a vibrato has less
-AGAIN_DB = 4  # how far the voice dips between two notes of the same pitch
+DIP = 4  # dB: less isn't a dip
+# The same pitch is a new note only after a deep dip, or a consonant: a sound
+# that starts in many bands at once. A held note wavers by 5 to 8 dB.
+DEEP = 10  # dB
+SUDDEN = 6  # dB down and back in 30 ms each
+BURST = 0.4  # of the bands
+BREAK = 0.25  # seconds: a longer hole in a note is a rest
 FAINT = 0.07  # of the loudest note: under it, 23 dB, is the room
 
 # A note outside the scale is meant if it is long, still, and close to its key.
@@ -39,8 +45,8 @@ Note = namedtuple("Note", "step length pitch intensity sung")
 # the notes were moved to, if any.
 Take = namedtuple("Take", "notes off keys scale report")
 # Notes as (start, end, pitch), in frames; the pitch at each moment of each; the
-# level at each frame; and what was cleaned and ignored, in lines.
-Heard = namedtuple("Heard", "notes exact level report")
+# level at each frame; where a note is sung again; and what was cleaned and ignored, in lines.
+Heard = namedtuple("Heard", "notes exact level again report")
 
 
 def nearest(pitch, classes):
@@ -88,7 +94,8 @@ def without_tails(sung, shortest):
 
 
 def one_voice(sung, level, shortest):
-    """The pitch at each frame of `level`, with its vibrato; nan in silence."""
+    """The pitch at each frame of `level`, with its vibrato, nan in silence; and
+    whether Basic Pitch heard it, or it only lasts from before."""
     voice = np.full(len(level), np.nan)
     # Where several sound, the surest.
     for one in sorted(sung, key=lambda one: one.certainty):
@@ -97,6 +104,7 @@ def one_voice(sung, level, shortest):
         voice[frames] = one.pitches[where]
     # Basic Pitch hears notes in the hiss of a silent room too.
     voice[level < audio.QUIETEST * level.max()] = np.nan
+    heard = ~np.isnan(voice)
     before = 0
     for start, end in runs(np.isnan(voice)):
         if start and np.isnan(voice[start]):
@@ -107,7 +115,7 @@ def one_voice(sung, level, shortest):
                 end = start + int(np.argmax(quiet))
             voice[start:end] = voice[start - 1]
         before = start
-    return voice
+    return voice, heard
 
 
 def held(voice, shortest):
@@ -134,11 +142,37 @@ def held(voice, shortest):
     return notes
 
 
-def sung_again(notes, level, shortest):
-    """The notes, cut also where the voice dips and goes on at about the same
-    pitch."""
+def bursts(sound):
+    """At each frame, how many of the bands have just risen, from 0 to 1: a
+    consonant starts in most of them at once, a louder vowel in few."""
+    import librosa
+
+    bands = librosa.power_to_db(
+        librosa.feature.melspectrogram(
+            y=sound, sr=audio.RATE, n_fft=512, hop_length=HOP, n_mels=40, fmin=clean.LOWEST
+        ),
+        top_db=70,
+    )
+    rise = bands[:, 3:] - bands[:, :-3]  # in 17 ms
+    return np.pad((rise > 6).mean(axis=0), (3, 0))
+
+
+def attacks(level, bands):
+    """The dips in the voice, and those where a note is sung again."""
     decibels = 20 * np.log10(np.maximum(level / level.max(), 1e-3))
-    dips, _ = find_peaks(-decibels, prominence=AGAIN_DB)
+    dips, about = find_peaks(-decibels, prominence=DIP)
+    after = round(0.06 * FRAMES)
+    burst = np.array([bands[max(0, d - after) : d + after + 1].max() for d in dips])
+    # A waver takes a tenth of a second to go down and come back.
+    beside = round(0.03 * FRAMES)
+    around = np.pad(decibels, beside, mode="edge")
+    sudden = np.minimum(around[dips], around[dips + 2 * beside]) - decibels[dips]
+    return dips, dips[(about["prominences"] >= DEEP) | (sudden >= SUDDEN) | (burst >= BURST)]
+
+
+def sung_again(notes, dips, again, level, shortest):
+    """The notes, each from the dip where it starts, and cut where the same
+    pitch is sung again."""
     near = shortest * FRAMES
     # A new pitch is noticed a little after its note starts: that was the dip.
     spans = []
@@ -156,9 +190,35 @@ def sung_again(notes, level, shortest):
     pieces = []
     for start, end, pitch in spans:
         # A dip at the very start or end is the note's own edge.
-        cuts = [start, *(d for d in dips if start + near <= d <= end - near), end]
+        cuts = [start, *(d for d in again if start + near <= d <= end - near), end]
         pieces += [(a, b, pitch) for a, b in zip(cuts, cuts[1:])]
     return pieces
+
+
+def joined(notes, again, shortest, same):
+    """The notes, with those that are one held note put together: the `same`
+    pitch, not sung again in between."""
+    near = shortest * FRAMES
+    whole = []
+    for note in notes:
+        if whole:
+            before = whole[-1]
+            hole = note[0] - before[1]
+            sung = any(before[1] - near <= d <= note[0] + near / 2 for d in again)
+            if hole <= BREAK * FRAMES and not sung and same(before, note):
+                # The pitch of the longer.
+                longer = max(before, note, key=lambda one: one[1] - one[0])
+                whole[-1] = (before[0], note[1], *longer[2:])
+                continue
+        whole.append(note)
+    return whole
+
+
+def strength(level):
+    """How loud a note is, from the level at each of its frames: the middle
+    value, without the hole there may be before the next note."""
+    sounds = level > np.percentile(level, 80) / 10 ** (DEEP / 20)
+    return float(np.median(level[sounds]))
 
 
 def middle(pitches):
@@ -179,23 +239,25 @@ def runs(line):
     return list(zip([0, *edges], [*edges, len(line)]))
 
 
-def as_sung(sound, notes):
-    """The exact pitch at each moment of each note, by YIN."""
+def by_yin(sound):
+    """The exact pitch at each frame, or that of an octave of it."""
     import librosa
 
-    exact = librosa.hz_to_midi(
+    return librosa.hz_to_midi(
         librosa.yin(
             sound, fmin=clean.LOWEST, fmax=2100, sr=audio.RATE, frame_length=2048, hop_length=HOP
         )
     )
-    pitches = []
-    for start, end, pitch in notes:
-        # It may take a note for its octave.
-        apart = (exact[start:end] - pitch + 6) % 12 - 6
-        # Further than this, it is a scoop, or YIN is lost.
-        near = np.abs(apart) < 1
-        pitches.append(pitch + apart[near] if near.mean() >= 0.5 else np.array([pitch]))
-    return pitches
+
+
+def as_sung(exact, note):
+    """The exact pitch at each moment of a note."""
+    start, end, pitch = note
+    # It may take a note for its octave.
+    apart = (exact[start:end] - pitch + 6) % 12 - 6
+    # Further than this, it is a scoop, or YIN is lost.
+    near = np.abs(apart) < 1
+    return pitch + apart[near] if near.mean() >= 0.5 else np.array([pitch])
 
 
 def meant(pitches, seconds, pitch):
@@ -233,17 +295,18 @@ def hear(sound, shortest):
     """The notes sung in a recording: Heard."""
     raw = sound
     others = events.find(sound)
-    sound = clean.low_cut(sound)
+    sound = low = clean.low_cut(sound)
     # What cleaning takes from a note looks like a dip, so those are looked for
     # in the sound as it was.
     before = audio.loudness(sound, 0.02, HOP)
     quiet = clean.quiet_stretches(sound)
     sound, report = clean.clean(sound, quiet)
     level = audio.loudness(sound, 0.02, HOP)
-    voice = one_voice(without_tails(listen(sound, shortest), shortest), level, shortest)
+    dips, again = attacks(before, bursts(low))
+    voice, heard = one_voice(without_tails(listen(sound, shortest), shortest), level, shortest)
     notes = [
         note
-        for note in sung_again(held(voice, shortest), before, shortest)
+        for note in sung_again(held(voice, shortest), dips, again, before, shortest)
         if not any(covers(start, end, note) for _, start, end in others)
     ]
     spans = [(a / FRAMES, b / FRAMES) for a, b, _ in notes]
@@ -267,15 +330,24 @@ def hear(sound, shortest):
     for what in dict.fromkeys(what for what, *_ in others):
         times = [f"{start:.1f} s" for one, start, _ in others if one == what]
         report.append(f"Ignored {len(times)} {what}{'s' * (len(times) > 1)}: {', '.join(times)}.")
-    exact = as_sung(sound, notes)
+    pitch = by_yin(sound)
+    # One that only lasted from before is another sound, if its pitch is gone.
+    notes = [
+        note
+        for note in notes
+        if heard[slice(*note[:2])].mean() >= 0.5 or len(as_sung(pitch, note)) > 1
+    ]
+    notes = [(a, b, middle(as_sung(pitch, (a, b, p)))) for a, b, p in notes]
+    notes = joined(notes, again, shortest, lambda one, other: abs(one[2] - other[2]) < 0.5)
+    exact = [as_sung(pitch, note) for note in notes]
     notes = [(a, b, middle(pitches)) for (a, b, _), pitches in zip(notes, exact)]
-    return Heard(notes, exact, level, report)
+    return Heard(notes, exact, level, again, report)
 
 
 def transcribe(sound, grid, asked=None):
     """The melody on the grid and in its key: a Take. `asked` is a Key to
     force, or "free" for plain semitones; without it, the key is found."""
-    notes, exact, level, report = hear(sound, grid.step / 2)
+    notes, exact, level, again, report = hear(sound, grid.step / 2)
     off = tuning(notes)
     notes = [(a, b, pitch - off) for a, b, pitch in notes]
 
@@ -295,16 +367,23 @@ def transcribe(sound, grid, asked=None):
             written = nearest(pitch, scale.classes)
         pieces.append((start, end, written, pitch))
 
+    # Its two halves may have been written apart, and the key put them together.
+    pieces = joined(
+        pieces,
+        again,
+        grid.step / 2,
+        lambda one, other: one[2] == other[2] and abs(one[3] - other[3]) < ANOTHER,
+    )
+
     steps, step_of = grid.place([a / FRAMES for a, *_ in pieces])
-    # The middle value: the edges may have some of the note beside it.
-    loud = [float(np.median(level[a:b])) for a, b, *_ in pieces]
+    loud = [strength(level[a:b]) for a, b, *_ in pieces]
+    hard = [max(1, round(127 * one / max(loud))) for one in loud]
     placed = {}
-    for (_, b, pitch, as_it_was), step, one in zip(pieces, steps, loud):
+    for (_, b, pitch, as_it_was), step, one in zip(pieces, steps, hard):
         length = max(1, step_of(b / FRAMES) - step)
-        intensity = max(1, round(127 * one / max(loud)))
         # Two on the same step: the louder.
-        if step not in placed or intensity > placed[step].intensity:
-            placed[step] = Note(step, length, pitch, intensity, as_it_was)
+        if step not in placed or one > placed[step].intensity:
+            placed[step] = Note(step, length, pitch, one, as_it_was)
     notes = [placed[step] for step in sorted(placed)]
     notes = [
         n._replace(length=min(n.length, after.step - n.step)) for n, after in zip(notes, notes[1:])
