@@ -18,6 +18,9 @@ pub const MIN_TEMPO: f64 = 20.0;
 pub const MAX_TEMPO: f64 = 400.0;
 pub const MAX_GAIN: f64 = 2.0;
 pub const MAX_ENVELOPE_SECONDS: f64 = 10.0;
+/// As MIDI has it.
+pub const MAX_VELOCITY: u32 = 127;
+const DEFAULT_VELOCITY: u32 = 100;
 
 /// A tempo in thousandths of a BPM. An integer, so that the clock's
 /// arithmetic is exact.
@@ -60,13 +63,15 @@ pub struct Track {
     pub notes: Vec<Note>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Note {
     pub step: u32,
     /// A MIDI number; drums and samples ignore it.
     pub pitch: u8,
     /// In steps, at least 1; drums and samples ignore it.
     pub length: u32,
+    /// How hard it is played, up to 1.
+    pub intensity: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -272,48 +277,67 @@ fn within(name: &str, value: f64, min: f64, max: f64) -> Result<f32, String> {
     }
 }
 
-/// `x` is a hit and `.` a rest, one step each. Spaces are only for the eye.
+/// `X`, `x` and `o` are hits, from strong to soft, and `.` a rest, one step
+/// each. Spaces are only for the eye.
 fn parse_steps(text: &str) -> Result<(Vec<Note>, u32), String> {
     let mut notes = Vec::new();
     let mut step = 0u32;
     for c in text.chars().filter(|c| !c.is_whitespace()) {
-        match c {
-            'x' => notes.push(Note {
-                step,
-                pitch: 60,
-                length: 1,
-            }),
-            '.' => {}
+        let intensity = match c {
+            'X' => Some(1.0),
+            'x' => Some(0.7),
+            'o' => Some(0.35),
+            '.' => None,
             _ => {
                 return Err(format!(
-                    "{c:?} at step {}: a step is `x` or `.`",
+                    "{c:?} at step {}: a step is `X`, `x`, `o` or `.`",
                     u64::from(step) + 1
                 ));
             }
-        }
+        };
+        notes.extend(intensity.map(|intensity| Note {
+            step,
+            pitch: 60,
+            length: 1,
+            intensity,
+        }));
         step += 1;
     }
     Ok((notes, step))
 }
 
 /// Words one after the other: `36` (one step), `36:4` (four steps),
-/// `60+64+67:4` (a chord), `.` (a rest), `.:4` (a longer one).
+/// `60+64+67:4` (a chord), `36:4@90` (played harder or softer), `.` (a
+/// rest), `.:4` (a longer one).
 fn parse_notes(text: &str) -> Result<(Vec<Note>, u32), String> {
     let longest = MAX_BARS_PER_PATTERN * MAX_STEPS_PER_BAR;
     let mut notes: Vec<Note> = Vec::new();
     let mut step = 0u32;
     for word in text.split_whitespace() {
         let bad = |what: &str| format!("{word:?}: {what}");
-        let (pitches, length) = match word.split_once(':') {
+        let (what, velocity) = match word.split_once('@') {
+            Some((what, velocity)) => (
+                what,
+                number(velocity)
+                    .filter(|n| (1..=MAX_VELOCITY).contains(n))
+                    .ok_or_else(|| bad(&format!("the intensity must be 1 to {MAX_VELOCITY}")))?,
+            ),
+            None => (word, DEFAULT_VELOCITY),
+        };
+        let (pitches, length) = match what.split_once(':') {
             Some((pitches, length)) => (
                 pitches,
                 number(length)
                     .filter(|n| (1..=longest).contains(n))
                     .ok_or_else(|| bad(&format!("the length must be 1 to {longest} steps")))?,
             ),
-            None => (word, 1),
+            None => (what, 1),
         };
-        if pitches != "." {
+        if pitches == "." {
+            if what != word {
+                return Err(bad("a rest has no intensity"));
+            }
+        } else {
             let chord_start = notes.len();
             for pitch in pitches.split('+') {
                 let pitch = number(pitch)
@@ -330,6 +354,7 @@ fn parse_notes(text: &str) -> Result<(Vec<Note>, u32), String> {
                     step,
                     pitch,
                     length,
+                    intensity: velocity as f32 / MAX_VELOCITY as f32,
                 });
             }
         }
@@ -359,6 +384,7 @@ mod tests {
             step,
             pitch,
             length,
+            intensity: 100.0 / 127.0,
         }
     }
 
@@ -372,6 +398,18 @@ mod tests {
         assert_eq!(steps, 7);
         let hits: Vec<u32> = notes.iter().map(|n| n.step).collect();
         assert_eq!(hits, [0, 3, 4]);
+    }
+
+    #[test]
+    fn hits_and_notes_have_an_intensity() {
+        let levels = |(notes, _): (Vec<Note>, u32)| -> Vec<f32> {
+            notes.iter().map(|n| n.intensity).collect()
+        };
+        assert_eq!(levels(parse_steps("Xx.o").unwrap()), [1.0, 0.7, 0.35]);
+        assert_eq!(
+            levels(parse_notes("36@1 36:2@127 36+40:1@64 36").unwrap()),
+            [1.0, 127.0, 64.0, 64.0, 100.0].map(|v| v / 127.0)
+        );
     }
 
     #[test]
@@ -404,6 +442,14 @@ mod tests {
             "36:99999999999",
             "-1",
             "1+2+3+4+5+6+7+8+9",
+            "36@",
+            "36@0",
+            "36@128",
+            "36@-1",
+            "36@90:4",
+            "36@90@90",
+            ".@90",
+            ".:4@90",
         ] {
             assert!(parse_notes(text).is_err(), "{text}");
         }

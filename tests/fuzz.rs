@@ -51,7 +51,7 @@ const SCORES: [&str; 3] = [
 ];
 
 const REQUESTS: [&str; 5] = [
-    r#"{"v":1,"type":"load","score":{"tempo":120,"steps_per_bar":4,"track":[{"instrument":"kick","steps":"x..."},{"instrument":"synth","wave":"sine","notes":"60+64:2 . 36","gain":0.5}]}}"#,
+    r#"{"v":1,"type":"load","score":{"tempo":120,"steps_per_bar":4,"track":[{"instrument":"kick","steps":"x..."},{"instrument":"synth","wave":"sine","notes":"60+64:2@90 . 36","gain":0.5}]}}"#,
     r#"{"v":1,"type":"play"}"#,
     r#"{"v":1,"type":"stop"}"#,
     r#"{"v":1,"type":"tempo","bpm":99.5}"#,
@@ -59,7 +59,7 @@ const REQUESTS: [&str; 5] = [
 ];
 
 /// What breaks parsers, and what scores and messages are made of.
-const PIECES: [&str; 34] = [
+const PIECES: [&str; 38] = [
     "0",
     "-1",
     "nan",
@@ -76,6 +76,10 @@ const PIECES: [&str; 34] = [
     "+",
     "60+64",
     "36:4096",
+    "X",
+    "o",
+    "@90",
+    "@128",
     ":0",
     "\"",
     "\"\"\"",
@@ -238,8 +242,8 @@ impl Action {
     }
 }
 
-/// Step, pitch, length.
-type ExpectedNote = (u32, u8, u32);
+/// Step, pitch, length, intensity.
+type ExpectedNote = (u32, u8, u32, f32);
 
 /// What the engine should be playing, kept apart from its own code.
 #[derive(Clone)]
@@ -271,12 +275,12 @@ fn made_up(seed: u64) -> (String, Expected) {
         let mut step = 0;
         while step < length {
             if instrument != "synth" {
-                if rng.below(2) == 0 {
-                    notes.push((step, 60, 1));
-                    words += "x ";
-                } else {
-                    words += ". ";
+                let (word, intensity) =
+                    [("X", 1.0), ("x", 0.7), ("o", 0.35), (".", 0.0)][rng.below(4)];
+                if intensity > 0.0 {
+                    notes.push((step, 60, 1, intensity));
                 }
+                words += word;
                 step += 1;
                 continue;
             }
@@ -288,9 +292,11 @@ fn made_up(seed: u64) -> (String, Expected) {
                 let chord: Vec<u8> = (0..1 + rng.below(8) as u8)
                     .map(|i| lowest + i * 3)
                     .collect();
-                notes.extend(chord.iter().map(|pitch| (step, *pitch, lasts)));
+                let velocity = 1 + rng.below(127);
+                let intensity = velocity as f32 / 127.0;
+                notes.extend(chord.iter().map(|pitch| (step, *pitch, lasts, intensity)));
                 let chord: Vec<String> = chord.iter().map(u8::to_string).collect();
-                words += &format!("{}:{lasts} ", chord.join("+"));
+                words += &format!("{}:{lasts}@{velocity} ", chord.join("+"));
             }
             step += lasts;
         }
@@ -399,13 +405,13 @@ impl Model {
             for (track, (length, notes)) in score.tracks.iter().enumerate() {
                 let here = (position % u64::from(*length)) as u32;
                 let notes = notes.iter().filter(|n| n.0 == here);
-                due.extend(notes.map(|n| (frame, track, n.1, n.2)));
+                due.extend(notes.map(|n| (frame, track, n.1, n.2, n.3)));
             }
             let mut started = Vec::new();
             while let Some(Happening::Note { frame, track, note }) =
                 log.next_if(|h| matches!(h, Happening::Note { .. }))
             {
-                started.push((*frame, *track, note.pitch, note.length));
+                started.push((*frame, *track, note.pitch, note.length, note.intensity));
             }
             assert_eq!(started, due, "notes lost, doubled or out of place");
 

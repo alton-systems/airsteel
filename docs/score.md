@@ -87,7 +87,14 @@ A pattern lasts a whole number of bars, up to 64, and then repeats.
 Tracks may have patterns of different lengths. Spaces and new lines only
 separate.
 
-**`steps`**: `x` is a hit and `.` a rest, one step each.
+**`steps`**: one step each, a hit or a rest.
+
+| Step | Meaning | How loud |
+|---|---|---|
+| `X` | a strong hit | 1 |
+| `x` | a hit | 0.7 |
+| `o` | a ghost, barely there | 0.35 |
+| `.` | a rest | |
 
 **`notes`**: words, one after the other. Each takes its length in steps,
 and the next starts where it ends.
@@ -97,7 +104,21 @@ and the next starts where it ends.
 | `36` | MIDI note 36 (0 to 127; 60 is middle C, 69 is A at 440 Hz), for one step |
 | `36:4` | the same, for four steps |
 | `60+64+67:4` | a chord, up to 8 notes |
+| `36:4@90` | how hard it is played, from 1 to 127 as in MIDI; 100 if left out |
 | `.` and `.:4` | a rest, of one step and of four |
+
+How loud a hit or a note is multiplies the track's `gain`. A note's is its
+number over 127, so 100 is 0.79.
+
+```toml
+[[track]]
+instrument = "snare"
+steps = "o . o . X . . o . o . . X . o o"
+
+[[track]]
+instrument = "synth"
+notes = "36:4@127 36:2 36:2@50 48+55:8@80"
+```
 
 **A synth** also takes `wave` (`sine`, `saw` or `square`; `saw` if left
 out) and an envelope: `attack`, `decay` and `release` in seconds (0 to
