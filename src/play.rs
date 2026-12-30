@@ -18,10 +18,20 @@ use crate::score::{MAX_SCORE_BYTES, Score};
 use crate::serve::fade_out;
 
 pub fn play(path: &Path, buffer: Option<u32>) -> Result<(), String> {
+    play_as(path, buffer, Score::from_toml)
+}
+
+/// The same, for a score written in some other way: `read` makes one of the
+/// file's text. An error of its keeps the old score playing.
+pub fn play_as(
+    path: &Path,
+    buffer: Option<u32>,
+    read: impl Fn(&str) -> Result<Score, String>,
+) -> Result<(), String> {
     // Everything that can be wrong with the score is told before the
     // device opens.
     let mut text = read_score(path)?;
-    let score = Score::from_toml(&text)?;
+    let score = read(&text)?;
     let watcher = Watcher::new(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let quit = Arc::new(AtomicBool::new(false));
     for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
@@ -44,7 +54,7 @@ pub fn play(path: &Path, buffer: Option<u32>) -> Result<(), String> {
                     return Ok(false);
                 }
                 text = new;
-                let program = Program::new(&Score::from_toml(&text)?, &mut bank)?;
+                let program = Program::new(&read(&text)?, &mut bank)?;
                 controller.load(program).map_err(|e| e.to_string())?;
                 Ok(true)
             });
