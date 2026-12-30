@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What makes a groove, measured on the sound itself: how loud each hit is,
-//! and when.
+//! when, and how the pitch moves.
 
 mod common;
 
@@ -152,4 +152,121 @@ fn a_stop_leaves_no_late_note_behind() {
         (98_000 + 72_000..98_000 + 72_010).contains(&first),
         "{first}"
     );
+}
+
+fn hertz(semitones: f64) -> f64 {
+    440.0 * ((semitones - 69.0) / 12.0).exp2()
+}
+
+/// How many cycles a sine goes through in `t` seconds, its pitch going in a
+/// straight line of semitones to `to` in `time` seconds, and then still.
+fn cycles(from: f64, to: f64, time: f64, t: f64) -> f64 {
+    let slope = (to - from) / time * std::f64::consts::LN_2 / 12.0;
+    let moving = t.min(time);
+    hertz(from) * ((slope * moving).exp() - 1.0) / slope + hertz(to) * (t - moving)
+}
+
+/// Every time the wave crosses zero upwards, in frames.
+fn crossings(out: &[[f32; 2]]) -> Vec<f64> {
+    (1..out.len())
+        .filter(|&i| out[i - 1][0] < 0.0 && out[i][0] >= 0.0)
+        .map(|i| {
+            let (a, b) = (f64::from(out[i - 1][0]), f64::from(out[i][0]));
+            i as f64 - b / (b - a)
+        })
+        .collect()
+}
+
+/// A sine that holds its level. A step is 1 s.
+fn sine(fields: &str) -> String {
+    format!(
+        "tempo = 60\nsteps_per_bar = 4\n[[track]]\ninstrument = \"synth\"\n\
+         wave = \"sine\"\nsustain = 1\ngain = 1\n{fields}"
+    )
+}
+
+/// Each crossing must be where the pitch curve says a cycle ends.
+fn follows(out: &[[f32; 2]], cycles_at: impl Fn(f64) -> f64) {
+    let crossings = crossings(out);
+    assert!(crossings.len() > 50);
+    for (i, frame) in crossings.iter().enumerate() {
+        let cycles = cycles_at(frame / f64::from(RATE));
+        let off = (cycles - (i + 1) as f64).abs();
+        assert!(off < 0.02, "cycle {i} at frame {frame}: {cycles}");
+    }
+}
+
+#[test]
+fn a_note_falls_into_its_pitch() {
+    for (drop, time) in [(24.0, 0.06), (12.0, 0.5), (48.0, 0.2)] {
+        let fields = format!("pitch_drop = {drop}\npitch_time = {time}\nnotes = \"33:4@127\"");
+        let out = play(&sine(&fields), RATE as usize * 2);
+        follows(&out, |t| cycles(33.0 + drop, 33.0, time, t));
+    }
+}
+
+#[test]
+fn a_slide_is_a_straight_line_of_semitones() {
+    for glide in [0.05, 0.4] {
+        let fields = format!("mono = true\nglide = {glide}\nnotes = \"33~ 45:2~ 40\"");
+        let out = play(&sine(&fields), RATE as usize * 4);
+        // At 1 s it goes up, and at 3 s down.
+        follows(&out, |t| {
+            hertz(33.0) * t.min(1.0)
+                + cycles(33.0, 45.0, glide, (t - 1.0).clamp(0.0, 2.0))
+                + cycles(45.0, 40.0, glide, (t - 3.0).max(0.0))
+        });
+    }
+}
+
+#[test]
+fn a_slide_has_no_new_attack() {
+    // Fades out in 1.5 s, the slide at 1 s changing nothing but the pitch.
+    let play = |tie: &str| {
+        let fields = format!(
+            "mono = true\nglide = 0\ndecay = 1.5\nnotes = \"57{tie} 57 57 57\"\npitch_drop = 12"
+        );
+        play(
+            &sine(&fields).replace("sustain = 1", "sustain = 0"),
+            RATE as usize * 2,
+        )
+    };
+    let peak = |out: &[[f32; 2]]| {
+        let after = &out[RATE as usize..][..4_800];
+        after.iter().fold(0.0, |a: f32, f| a.max(f[0].abs()))
+    };
+    let whole = 100.0 / 127.0 * CENTRE;
+    let (slid, hit) = (peak(&play("~")), peak(&play("")));
+    assert!((slid / whole - 1.0 / 3.0).abs() < 0.01, "{slid}");
+    assert!(hit / whole > 0.95, "{hit}");
+}
+
+#[test]
+fn a_slide_takes_the_loudness_along() {
+    let out = play(
+        &sine("mono = true\nglide = 0.1\nnotes = \"57@127~ 57:3@32\""),
+        RATE as usize * 2,
+    );
+    let peak = |from: usize| {
+        let cycle = out[from..from + 300].iter();
+        cycle.fold(0.0, |a: f32, f| a.max(f[0].abs())) / CENTRE
+    };
+    assert!((peak(40_000) - 1.0).abs() < 0.01);
+    assert!((peak(48_000 + 2_300) - (1.0 + 32.0 / 127.0) / 2.0).abs() < 0.03);
+    assert!((peak(60_000) - 32.0 / 127.0).abs() < 0.01);
+}
+
+#[test]
+fn a_mono_track_has_one_voice() {
+    let voices = |mono: bool| {
+        let mut rig = Rig::new(RATE);
+        rig.load(&format!(
+            "tempo = 120\nsteps_per_bar = 8\n[[track]]\ninstrument = \"synth\"\n\
+             release = 5\nmono = {mono}\nnotes = \"33 35 36 . 40 41 . 43\""
+        ));
+        rig.controller.play().unwrap();
+        rig.run(RATE as usize * 2, 256);
+        rig.callback.sounding_voices()
+    };
+    assert_eq!((voices(true), voices(false)), (1, 6));
 }

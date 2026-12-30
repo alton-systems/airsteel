@@ -128,6 +128,7 @@ and the next starts where it ends.
 | `36:4` | the same, for four steps |
 | `60+64+67:4` | a chord, up to 8 notes |
 | `36:4@90` | how hard it is played, from 1 to 127 as in MIDI; 100 if left out |
+| `36:4~` | the same note, sliding into the next one (`mono` tracks only) |
 | `.` and `.:4` | a rest, of one step and of four |
 
 How loud a hit or a note is multiplies the track's `gain`. A note's is its
@@ -148,6 +149,33 @@ out) and an envelope: `attack`, `decay` and `release` in seconds (0 to
 10), and `sustain`, a level from 0 to 1. Left out, they are 0.005, 0.1,
 0.1 and 0.7. An attack or a release under a millisecond lasts one, since
 a shorter one clicks. The release starts when the note's steps are over.
+
+A synth can also move its pitch, which makes an 808 of a plain sine:
+
+| Field | Meaning | Values |
+|---|---|---|
+| `mono` | one note at a time: a new one cuts the last | `true` or `false`; `false` if left out |
+| `glide` | how long a slide takes, in seconds; needs `mono` | 0 to 10; 0.05 if left out |
+| `pitch_drop` | how many semitones above its pitch a note starts | 0 to 60; 0 if left out |
+| `pitch_time` | how long it takes to fall there, in seconds; needs `pitch_drop` | 0 to 10; 0.05 if left out |
+
+A note slides only where `~` says so. It goes on as the next one: the pitch
+moves there in a straight line of semitones and the intensity follows, with
+no new attack and no new drop. Without `~`, every note is hit anew. A `~` on
+the last note slides into the first, when the pattern repeats.
+
+```toml
+[[track]]
+instrument = "synth"
+wave = "sine"
+mono = true
+glide = 0.08
+pitch_drop = 24
+pitch_time = 0.06
+decay = 0.6
+sustain = 0.5
+notes = "33:6 33:4~ 40:2~ 38:4"
+```
 
 **A sample** takes `file`, a WAV in mono or stereo, up to 64 MiB. The
 path starts at the score's folder (in `serve`, at the folder the engine

@@ -43,12 +43,17 @@ impl Rng {
 
 // ---- the parsers ----
 
-const SCORES: [&str; 3] = [
+const SCORES: [&str; 4] = [
     include_str!("../examples/drums.toml"),
     include_str!("../examples/bass.toml"),
+    BASS_808,
     "tempo = 90\nsteps_per_bar = 4\nbeats_per_bar = 3\n[[track]]\n\
      instrument = \"sample\"\nfile = \"a.wav\"\npan = -1\nsteps = \"x..x\"\n",
 ];
+
+const BASS_808: &str = "tempo = 130\nsteps_per_bar = 8\nswing = 60\n[[track]]\n\
+     name = \"808\"\ninstrument = \"synth\"\nwave = \"sine\"\nmono = true\nglide = 0.1\n\
+     pitch_drop = 24\npitch_time = 0.05\nswing = 55\nnotes = \"33:3@110~ 36:2 .:2 40~\"\n";
 
 const REQUESTS: [&str; 5] = [
     r#"{"v":1,"type":"load","score":{"tempo":120,"steps_per_bar":4,"track":[{"instrument":"kick","steps":"x..."},{"instrument":"synth","wave":"sine","notes":"60+64:2@90 . 36","gain":0.5}]}}"#,
@@ -59,7 +64,7 @@ const REQUESTS: [&str; 5] = [
 ];
 
 /// What breaks parsers, and what scores and messages are made of.
-const PIECES: [&str; 40] = [
+const PIECES: [&str; 44] = [
     "0",
     "-1",
     "nan",
@@ -80,6 +85,10 @@ const PIECES: [&str; 40] = [
     "o",
     "@90",
     "@128",
+    "~",
+    "mono = true\n",
+    "glide = 0.5\n",
+    "pitch_drop = 60\n",
     "swing = 66.6\n",
     "swing = 75\n",
     ":0",
@@ -244,8 +253,8 @@ impl Action {
     }
 }
 
-/// Step, pitch, length, intensity.
-type ExpectedNote = (u32, u8, u32, f32);
+/// Step, pitch, length, intensity, tied.
+type ExpectedNote = (u32, u8, u32, f32, bool);
 
 #[derive(Clone)]
 struct ExpectedTrack {
@@ -284,35 +293,52 @@ fn made_up(seed: u64) -> (String, Expected) {
         let mut notes = Vec::new();
         let mut words = String::new();
         let instrument = rng.pick(&["synth", "synth", "kick", "snare", "hat", "sample"]);
+        let mono = instrument == "synth" && rng.below(2) == 0;
+        let mut tied = false;
         let mut step = 0;
         while step < length {
             if instrument != "synth" {
                 let (word, intensity) =
                     [("X", 1.0), ("x", 0.7), ("o", 0.35), (".", 0.0)][rng.below(4)];
                 if intensity > 0.0 {
-                    notes.push((step, 60, 1, intensity));
+                    notes.push((step, 60, 1, intensity, false));
                 }
                 words += word;
                 step += 1;
                 continue;
             }
             let lasts = 1 + rng.below((length - step) as usize) as u32;
-            if rng.below(4) == 0 {
+            if !tied && rng.below(4) == 0 {
                 words += &format!(".:{lasts} ");
             } else {
                 let lowest = rng.below(100) as u8;
-                let chord: Vec<u8> = (0..1 + rng.below(8) as u8)
+                let chord: Vec<u8> = (0..1 + if mono { 0 } else { rng.below(8) as u8 })
                     .map(|i| lowest + i * 3)
                     .collect();
                 let velocity = 1 + rng.below(127);
                 let intensity = velocity as f32 / 127.0;
-                notes.extend(chord.iter().map(|pitch| (step, *pitch, lasts, intensity)));
+                let sounds = chord.iter().map(|p| (step, *p, lasts, intensity, tied));
+                notes.extend(sounds);
                 let chord: Vec<String> = chord.iter().map(u8::to_string).collect();
-                words += &format!("{}:{lasts}@{velocity} ", chord.join("+"));
+                // Into the next word, or around into the first.
+                let starts_at_once = notes[0].0 == 0;
+                tied = mono && (step + lasts < length || starts_at_once) && rng.below(3) == 0;
+                let tie = if tied { "~" } else { "" };
+                words += &format!("{}:{lasts}@{velocity}{tie} ", chord.join("+"));
             }
             step += lasts;
         }
+        if tied {
+            notes[0].4 = true;
+        }
         text += &format!("[[track]]\ninstrument = \"{instrument}\"\n");
+        if mono {
+            text += &format!("mono = true\nglide = 0.{:02}\n", rng.below(100));
+        }
+        if instrument == "synth" && rng.below(2) == 0 {
+            let time = rng.below(100);
+            text += &format!("pitch_drop = {}\npitch_time = 0.{time:02}\n", rng.below(61));
+        }
         text += &match instrument {
             "synth" => format!("release = {}\nnotes = \"{words}\"\n", rng.below(3)),
             "sample" => format!("file = \"fuzz-small.wav\"\nsteps = \"{words}\"\n"),
@@ -410,7 +436,13 @@ impl Model {
                         .and_then(|at| self.due.remove(at))
                         .unwrap_or_else(|| panic!("a note too many: {happening:?}"));
                     assert!(on_time(exact, frame), "{happening:?}, not at {exact}");
-                    let started = (note.step, note.pitch, note.length, note.intensity);
+                    let started = (
+                        note.step,
+                        note.pitch,
+                        note.length,
+                        note.intensity,
+                        note.tied,
+                    );
                     assert_eq!(started, expected, "the wrong note on track {track}");
                     continue;
                 }

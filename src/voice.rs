@@ -15,7 +15,7 @@ use fundsp::prelude::{
 use crate::clock::StepTime;
 use crate::program::{ProgramTrack, Sound};
 use crate::sample::Sample;
-use crate::score::{Adsr, Note, Swing, Wave};
+use crate::score::{Adsr, Note, Swing, Synth, Wave};
 
 pub const VOICES: usize = 64;
 
@@ -55,6 +55,14 @@ impl VoicePool {
         self.voices.iter().filter(|v| v.is_sounding()).count()
     }
 
+    /// Another score's tracks: the voices that sound are no longer theirs,
+    /// and just finish.
+    pub fn new_program(&mut self) {
+        for voice in &mut self.voices {
+            voice.track = None;
+        }
+    }
+
     /// A step begins: notes that have lasted their steps are released.
     pub fn step(&mut self, time: &StepTime) {
         for voice in &mut self.voices {
@@ -62,14 +70,33 @@ impl VoicePool {
         }
     }
 
-    pub fn start(&mut self, track: &ProgramTrack, note: &Note, gains: [f32; 2]) {
-        // A free voice, or else the one least missed: on its way out
-        // already, and the oldest of those.
-        let Some(voice) = self
-            .voices
-            .iter_mut()
-            .min_by_key(|v| (v.is_sounding(), !v.stopping, !v.is_released(), v.age))
-        else {
+    /// `track` is its number in the score.
+    pub fn start(&mut self, track: usize, playing: &ProgramTrack, note: &Note) {
+        // A mono track goes on with the voice it has.
+        let own = |v: &Voice| v.is_sounding() && !v.stopping && v.track == Some(track);
+        let own = match &playing.sound {
+            Sound::Synth(Synth {
+                glide: Some(glide), ..
+            }) => self.voices.iter().position(own).map(|own| (own, *glide)),
+            _ => None,
+        };
+        if let Some((own, glide)) = own
+            && note.tied
+            && !self.voices[own].is_released()
+        {
+            self.voices[own].slide(note, glide, self.sample_rate);
+            return;
+        }
+        // Another track takes a free voice, or else the one least missed: on
+        // its way out already, and the oldest of those.
+        let voice = match own {
+            Some((own, _)) => self.voices.get_mut(own),
+            None => self
+                .voices
+                .iter_mut()
+                .min_by_key(|v| (v.is_sounding(), !v.stopping, !v.is_released(), v.age)),
+        };
+        let Some(voice) = voice else {
             return;
         };
         if voice.is_sounding() {
@@ -78,7 +105,8 @@ impl VoicePool {
             }
         }
         self.started += 1;
-        voice.start(track, note, gains, self.sample_rate);
+        voice.start(playing, note, self.sample_rate);
+        voice.track = Some(track);
         voice.age = self.started;
     }
 
@@ -116,7 +144,7 @@ impl VoicePool {
 
 enum Playing {
     Nothing,
-    Synth { wave: Wave, hz: f32 },
+    Synth(Wave),
     Kick,
     Snare,
     Hat,
@@ -125,6 +153,8 @@ enum Playing {
 
 struct Voice {
     playing: Playing,
+    /// Whose it is, until another score comes in.
+    track: Option<usize>,
     /// Which start this was, to tell the oldest.
     age: u64,
     /// Steps until the one the note is released in.
@@ -134,6 +164,13 @@ struct Voice {
     /// Frames until it is released, once in that step.
     release_in: Option<u64>,
     gains: [f32; 2],
+    intensity: Line,
+    /// A synth's pitch, as a MIDI number, and what is left of its drop.
+    pitch: Line,
+    drop: Line,
+    /// Where those two last were, and what that is in hertz.
+    semitones: f32,
+    hz: f32,
     /// What it gave last.
     last: [f32; 2],
     stopping: bool,
@@ -173,11 +210,17 @@ impl Voice {
         };
         let mut voice = Self {
             playing: Playing::Nothing,
+            track: None,
             age: 0,
             held: 0,
             swing: Swing::STRAIGHT,
             release_in: None,
             gains: [0.0; 2],
+            intensity: Line::default(),
+            pitch: Line::default(),
+            drop: Line::default(),
+            semitones: f32::NAN,
+            hz: 0.0,
             last: [0.0; 2],
             stopping: false,
             fade: 1.0,
@@ -217,11 +260,12 @@ impl Voice {
         self.adsr.stage == Stage::Release
     }
 
-    fn start(&mut self, track: &ProgramTrack, note: &Note, gains: [f32; 2], rate: f32) {
+    fn start(&mut self, track: &ProgramTrack, note: &Note, rate: f32) {
         self.held = note.length;
         self.swing = track.swing;
         self.release_in = None;
-        self.gains = gains;
+        self.gains = [track.left, track.right];
+        self.intensity = Line::at(note.intensity);
         self.last = [0.0; 2];
         self.stopping = false;
         self.fade = 1.0;
@@ -233,14 +277,13 @@ impl Voice {
         let cutoff = |hz: f32| hz.min(rate * 0.4);
         let mut drum = |seconds: f32| self.frames_left = (seconds * rate).ceil() as u32;
         self.playing = match &track.sound {
-            Sound::Synth { wave, envelope } => {
-                self.adsr = AdsrRamp::new(envelope, rate);
+            Sound::Synth(synth) => {
+                self.adsr = AdsrRamp::new(&synth.envelope, rate);
                 self.saw.reset();
                 self.square.reset();
-                Playing::Synth {
-                    wave: *wave,
-                    hz: 440.0 * ((f32::from(note.pitch) - 69.0) / 12.0).exp2(),
-                }
+                self.pitch = Line::at(note.pitch.into());
+                self.drop = Line::new(synth.pitch_drop, 0.0, synth.pitch_time * rate);
+                Playing::Synth(synth.wave)
             }
             Sound::Kick => {
                 drum(KICK_SECONDS);
@@ -268,6 +311,15 @@ impl Voice {
         };
     }
 
+    /// Goes on as another note, from wherever it is.
+    fn slide(&mut self, note: &Note, glide: f32, rate: f32) {
+        self.held = note.length;
+        self.release_in = None;
+        self.pitch = Line::new(self.pitch.value(), note.pitch.into(), glide * rate);
+        let ramp = glide.max(MIN_RAMP_SECONDS) * rate;
+        self.intensity = Line::new(self.intensity.value(), note.intensity, ramp);
+    }
+
     fn step(&mut self, time: &StepTime) {
         if self.held > 0 {
             self.held -= 1;
@@ -292,10 +344,8 @@ impl Voice {
             self.playing = Playing::Nothing;
             return None;
         };
-        self.last = [
-            left * self.gains[0] * self.fade,
-            right * self.gains[1] * self.fade,
-        ];
+        let level = self.intensity.next() * self.fade;
+        self.last = [left * self.gains[0] * level, right * self.gains[1] * level];
         if self.stopping {
             self.fade -= self.fade_per_frame;
         }
@@ -309,9 +359,14 @@ impl Voice {
         }
         let mono = match &mut self.playing {
             Playing::Nothing => return None,
-            Playing::Synth { wave, hz } => {
+            Playing::Synth(wave) => {
                 let level = self.adsr.next()?;
-                let hz = &[*hz].into();
+                let semitones = self.pitch.next() + self.drop.next();
+                if semitones != self.semitones {
+                    self.semitones = semitones;
+                    self.hz = 440.0 * ((semitones - 69.0) / 12.0).exp2();
+                }
+                let hz = &[self.hz].into();
                 level
                     * match wave {
                         Wave::Sine => self.sine.tick(hz)[0],
@@ -338,6 +393,45 @@ impl Voice {
             }
         };
         Some([mono, mono])
+    }
+}
+
+/// A straight line from one value to another, and then still.
+#[derive(Debug, Clone, Copy, Default)]
+struct Line {
+    from: f32,
+    to: f32,
+    frames: u32,
+    left: u32,
+}
+
+impl Line {
+    fn new(from: f32, to: f32, frames: f32) -> Self {
+        let frames = frames as u32;
+        Self {
+            from,
+            to,
+            frames,
+            left: frames,
+        }
+    }
+
+    fn at(value: f32) -> Self {
+        Self::new(value, value, 0.0)
+    }
+
+    fn value(&self) -> f32 {
+        match self.left {
+            0 => self.to,
+            left => self.to + (self.from - self.to) * (left as f32 / self.frames as f32),
+        }
+    }
+
+    /// The first is where it starts.
+    fn next(&mut self) -> f32 {
+        let value = self.value();
+        self.left = self.left.saturating_sub(1);
+        value
     }
 }
 
@@ -445,7 +539,7 @@ mod tests {
         let mut pool = VoicePool::new(48_000);
         let mut out = [[0.0; 2]; 16];
         for i in 0..1_000 {
-            pool.start(kick, &kick.notes_at(0)[0], [0.1; 2]);
+            pool.start(0, kick, &kick.notes_at(0)[0]);
             assert_eq!(pool.sounding(), VOICES.min(i + 1));
             if i % 10 == 0 {
                 pool.render(&mut out);
