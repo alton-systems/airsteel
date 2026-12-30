@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Trap hi-hats: sixteenths, with rolls. `x*2` is two hits in one step, thirty-
+# seconds; `x*3` a triplet; `x*4` sixty-fourths, a buzz.
+tempo = 142
+steps_per_bar = 16
+
+[[track]]
+name = "kick"
+instrument = "kick"
+drive = 2
+gain = 0.55
+steps = """
+X . . . . . . x . . X . . . . .
+X . . . . . . x . . X . . x . .
+"""
+
+[[track]]
+name = "snare"
+instrument = "snare"
+gain = 0.45
+# On the third beat only, which makes it feel half as fast.
+steps = """
+. . . . . . . . X . . . . . . .
+. . . . . . . . X . . . . . o*2 x
+"""
+
+[[track]]
+name = "hat"
+instrument = "hat"
+gain = 0.3
+pan = 0.2
+steps = """
+X . x . X . x*3 . X . x . X x*2 x*2 .
+X . x . X x*3 x*3 . X . x x*2 X*4 x*4 o*6 o*8
+"""
+
+[[track]]
+name = "808"
+instrument = "synth"
+wave = "sine"
+mono = true
+glide = 0.08
+pitch_drop = 24
+pitch_time = 0.05
+decay = 0.9
+sustain = 0.3
+release = 0.05
+drive = 6
+duck = "kick"
+duck_amount = 0.6
+duck_release = 0.1
+gain = 0.35
+notes = """
+33:7@110 33:3@90 33:6@110
+33:7@110 33:3@90 29:3@110~ 31:3
+"""
