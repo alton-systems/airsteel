@@ -15,6 +15,7 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 from . import Problem, audio
+from .output import UNSEALED
 
 FORMAT = "airsteel-mouth-1"
 NEIGHBOURS = 3
@@ -101,6 +102,7 @@ def calibrate(folder):
         raise Problem(f"{folder}: needs a folder for each sound, such as kick/ and snare/")
     model = {
         "format": FORMAT,
+        "written": f"by airsteel-transcribe, {UNSEALED}",
         "how": "A new sound is what most of its nearest recordings here are, with each "
         "measure scaled to mean 0 and deviation 1. Nothing else is learned.",
         "neighbours": NEIGHBOURS,

@@ -63,7 +63,17 @@ by the dip between them. If the whole take is out of tune by the same amount,
 that is corrected.
 
 Leave `play` running and transcribe again to the same file: the new take comes
-in at the next bar. **The file is written over**, with any change you made.
+in at the next bar, whole.
+
+**It only replaces what it wrote itself and nobody touched since.** The first
+line of a score has a hash of the file, to tell.
+
+- A score you edited is left alone. Give `-o` another name to keep both, or
+  `--force` to lose your edits.
+- A file from elsewhere, such as the recording itself, is never replaced, not
+  even with `--force`.
+
+The same goes for the model that `calibrate` writes, below.
 
 ## Your drum sounds
 
@@ -104,7 +114,8 @@ If it hears hats as snares, record them again, further apart in sound.
 
 The model is that JSON, to be read: for each recording, its brightness, its
 length and the shape of its spectrum (MFCC). A new sound is what most of its
-three nearest neighbours there are. Delete a line to forget a bad take.
+three nearest neighbours there are. Delete a line to forget a bad take;
+`calibrate` then needs `--force` to write over it.
 
 ## A beat
 
