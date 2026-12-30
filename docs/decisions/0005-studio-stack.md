@@ -81,6 +81,6 @@ A frame at 144 Hz is 6.9 ms.
 - **It is as smooth as the spike**, with a real editor and a piano roll: at most
   0.1% of the frames are late. It takes more memory, 153 MB against 112. The
   numbers are in [`studio/README.md`](../../studio/README.md).
-- **The two licences are still to be decided.** 24 crates need `Unicode-3.0` or
-  `0BSD`; with both, `cargo deny` finds nothing else. Until then CI doesn't
-  check the licences of the studio.
+- **`Unicode-3.0` and `0BSD` are allowed**, by the author, and CI checks the
+  studio's licences by the same `deny.toml`. `unicode-ident` no longer needs the
+  exception of 0001.
