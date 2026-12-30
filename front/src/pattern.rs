@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 use airsteel_engine::score::MAX_BARS_PER_PATTERN;
 
+use crate::error::Wrong;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Function {
     Bars,
@@ -66,11 +68,18 @@ pub struct Origin {
     pub string: Arc<str>,
     /// Its bytes in that string.
     pub within: Range<usize>,
-    /// Its bytes in the file. `None` where that isn't known, as nowhere is
-    /// until Ashilla says where a string was written.
+    /// Its bytes in the file. `None` if the string was computed, as by
+    /// `string-append`: then it wasn't written anywhere.
     pub at: Option<Range<usize>>,
     /// The functions it went through, the outermost first.
     pub through: Vec<Through>,
+}
+
+impl Origin {
+    /// The byte of the file that it starts at.
+    pub fn start(&self) -> Option<usize> {
+        self.at.as_ref().map(|at| at.start)
+    }
 }
 
 /// A word's way through one use of a function.
@@ -140,22 +149,18 @@ pub struct Pattern {
     pub words: Vec<Word>,
 }
 
-/// What is wrong with a pattern, and in which bar, from 1.
-#[derive(Debug)]
-pub struct Wrong {
-    pub bar: u32,
-    pub message: String,
-}
-
 impl Pattern {
-    /// Does every function in `from`, and checks its bars.
+    /// Does every function in `from`, which was read from `source`, and checks
+    /// its bars.
     pub fn expand(
+        source: &str,
         from: &Arg,
         made: &[Made],
         kind: Kind,
         steps_per_bar: u32,
     ) -> Result<Self, Wrong> {
         let mut expansion = Expansion {
+            source,
             made,
             kind,
             steps_per_bar,
@@ -197,6 +202,7 @@ impl Pattern {
 }
 
 struct Expansion<'a> {
+    source: &'a str,
     made: &'a [Made],
     kind: Kind,
     steps_per_bar: u32,
@@ -207,9 +213,11 @@ struct Expansion<'a> {
 }
 
 impl Expansion<'_> {
-    fn wrong(&self, message: impl Into<String>) -> Wrong {
+    /// Something wrong with the next word, and where it is in the file.
+    fn wrong(&self, message: impl Into<String>, at: Option<usize>) -> Wrong {
         Wrong {
-            bar: self.step / self.steps_per_bar + 1,
+            bar: Some(self.step / self.steps_per_bar + 1),
+            at,
             message: message.into(),
         }
     }
@@ -245,7 +253,7 @@ impl Expansion<'_> {
             }
             Recipe::Transpose(by, pattern) => {
                 if self.kind == Kind::Steps {
-                    return Err(self.wrong("`transpose` moves notes, and these are steps"));
+                    return Err(self.wrong("`transpose` moves notes, and these are steps", None));
                 }
                 self.inside(through, pattern, shift + by)?;
             }
@@ -282,8 +290,12 @@ impl Expansion<'_> {
             0 => "",
             _ => ", if those before it are right",
         };
+        let first = start + last * bar;
+        let first = self.words.partition_point(|word| word.step < first);
         Err(Wrong {
-            bar: start / bar + last + 1,
+            bar: Some(start / bar + last + 1),
+            // The bar's first word.
+            at: self.words.get(first).and_then(|word| word.origin.start()),
             message: format!(
                 "{which}{has} {}, not {bar}{hint}: {:?}",
                 if has == 1 { "step" } else { "steps" },
@@ -303,21 +315,32 @@ impl Expansion<'_> {
             Kind::Notes => note_words(text),
         };
         if words.is_empty() {
-            return Err(self.wrong("an empty pattern"));
+            return Err(self.wrong("an empty pattern", at.map(|at| at.start)));
         }
         let longest = MAX_BARS_PER_PATTERN * self.steps_per_bar;
+        let mut in_file = at.map(|at| Written {
+            source: self.source,
+            within: 0,
+            // After the quote.
+            at: at.start + 1,
+        });
         for within in words {
             let written = &text[within.clone()];
+            let at = in_file
+                .as_mut()
+                .map(|file| file.byte(within.start)..file.byte(within.end));
+            let start = at.as_ref().map(|at| at.start);
             let (pitches, rest, length) = match self.kind {
                 // The engine takes no space inside a word.
                 Kind::Steps => (Vec::new(), written.split_whitespace().collect(), 1),
                 Kind::Notes => parse_note(written, shift)
-                    .map_err(|e| self.wrong(format!("{written:?}: {e}")))?,
+                    .map_err(|e| self.wrong(format!("{written:?}: {e}"), start))?,
             };
             if length > longest - self.step {
-                return Err(self.wrong(format!(
-                    "the pattern is over {MAX_BARS_PER_PATTERN} bars long"
-                )));
+                return Err(self.wrong(
+                    format!("the pattern is over {MAX_BARS_PER_PATTERN} bars long"),
+                    start,
+                ));
             }
             self.words.push(Word {
                 step: self.step,
@@ -326,7 +349,7 @@ impl Expansion<'_> {
                 rest,
                 origin: Origin {
                     string: text.clone(),
-                    at: at.and_then(|at| in_file(text, at, &within)),
+                    at,
                     within,
                     through: self.through.clone(),
                 },
@@ -337,12 +360,25 @@ impl Expansion<'_> {
     }
 }
 
-/// Where a word is in the file, by where its string is, quotes included. An
-/// escape (`\n`) is longer in the file than in the string, and then the
-/// word's place isn't known.
-fn in_file(text: &str, at: &Range<usize>, within: &Range<usize>) -> Option<Range<usize>> {
-    let start = at.start + 1;
-    (at.len() == text.len() + 2).then(|| start + within.start..start + within.end)
+/// Goes along a string and the bytes it was written as, which are more where
+/// there is an escape (`\n`).
+struct Written<'a> {
+    source: &'a str,
+    /// The same place in both: a byte of the string, and of the file.
+    within: usize,
+    at: usize,
+}
+
+impl Written<'_> {
+    /// Where a byte of the string is in the file. It only goes forward.
+    fn byte(&mut self, within: usize) -> usize {
+        while self.within < within {
+            let escape = self.source.as_bytes()[self.at] == b'\\';
+            self.at += if escape { 2 } else { 1 };
+            self.within += 1;
+        }
+        self.at
+    }
 }
 
 /// Each step with its `*3`, by the engine's rule that spaces are only for the
@@ -499,22 +535,19 @@ mod tests {
         assert_eq!(words(note_words(notes), notes), ["a1:3@110~", "33", ".:2"]);
     }
 
-    /// Ready for the day Ashilla says where a string was written.
     #[test]
-    fn a_place_in_the_file_is_known_when_the_string_s_is() {
-        let file = r#"(notes "a1 c2:3")"#;
-        let from = Arg::Text {
-            text: "a1 c2:3".into(),
-            at: Some(7..16),
+    fn a_word_s_place_counts_the_escapes_before_it() {
+        let source = r#"é "\ta1\n\n é2:3" ."#;
+        let string = "\ta1\n\n é2:3";
+        let mut written = Written {
+            source,
+            within: 0,
+            at: 4,
         };
-        let pattern = Pattern::expand(&from, &[], Kind::Notes, 4).unwrap();
-        let written: Vec<&str> = pattern
-            .words
-            .iter()
-            .map(|word| &file[word.origin.at.clone().unwrap()])
+        let words: Vec<&str> = note_words(string)
+            .into_iter()
+            .map(|word| &source[written.byte(word.start)..written.byte(word.end)])
             .collect();
-        assert_eq!(written, ["a1", "c2:3"]);
-        // Longer in the file than in the string: there was an escape.
-        assert_eq!(in_file("a1\nc2", &(0..8), &(3..5)), None);
+        assert_eq!(words, ["a1", "é2:3"]);
     }
 }

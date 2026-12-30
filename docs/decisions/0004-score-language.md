@@ -104,7 +104,7 @@ built, and what that settled, is in the amendment at the end.
 - A plain string can't say where it came from, so 13 asks for more than
   joining strings, which is how the research would have written `bars`, `times`
   and `transpose`. A pattern has to carry its places along, and still print as
-  the same notation. Ashilla gives no place to a value today: the front needs
+  the same notation. Ashilla gave no place to a value then: the front needs
   the byte range of each string it reads, through a `define` too.
 - With it, an error in a computed pattern can point at the word, and name the
   copy.
@@ -140,11 +140,13 @@ It is in `front/`, the crate `airsteel`. What was open, and what was chosen:
 - **A use of a function is known by its number**, in the order they ran: "the
   second `times`". A copy counts from 1, and for `bars` it is which of its
   patterns.
-- **The byte range waits for Ashilla.** One function, `place_of` in
-  `front/src/eval.rs`, answers where a string was written, and says that nobody
-  knows. Until then a word gives its string, its bytes in that string, and its
-  way through the functions. It isn't guessed from the text: two strings may
-  be alike.
+- **The byte range comes from Ashilla**, which says where each string was
+  read, since its `1f69661`. So every word knows its bytes in the file, through
+  `define` and the three functions, and an error points at the line and the
+  column of the word. That closes 13 and 14 for the front; the studio, which
+  uses the map, is still to be built. A string that the score computes, as with
+  `string-append`, was written nowhere, and its words have no place: it isn't
+  guessed from the text.
 - **The plain score is an `.airs` file**, with one string for each pattern and
   a line for each bar. `bars` isn't in it, since it is a function too. A note
   written as a name is printed as one, with sharps.

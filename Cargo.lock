@@ -81,7 +81,7 @@ dependencies = [
 [[package]]
 name = "ashilla"
 version = "0.0.0"
-source = "git+https://github.com/alton-systems/ashilla?rev=51bc7a4038ae6935e480e85274230ec12c97ee02#51bc7a4038ae6935e480e85274230ec12c97ee02"
+source = "git+https://github.com/alton-systems/ashilla?rev=697f1fa0658c5c7174302d7c1f1827c3e4e24f05#697f1fa0658c5c7174302d7c1f1827c3e4e24f05"
 
 [[package]]
 name = "assert_no_alloc"
