@@ -1,0 +1,8 @@
+# What `airsteel-voice shift` uses. requirements.txt is made from this: see README.md.
+numpy
+praat-parselmouth
+pyworld
+scipy
+soundfile
+# pyworld still asks for pkg_resources.
+setuptools<81
