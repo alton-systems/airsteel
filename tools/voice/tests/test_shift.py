@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The pitch and the formants go where they were asked to, by measures that
-shift.py doesn't make itself with; and the measures are right."""
+"""The pitch and the formants go where they were asked to, by measures
+taken from the sound that came out; and the measures are right."""
 
 import json
 import re

@@ -154,7 +154,11 @@ then it takes `--force`. A file that this tool didn't write is never replaced.
    what [Whisper](https://github.com/openai/whisper) hears in the recording,
    its pitch, moved, and the target. A long recording is cut where it is quiet.
    The loudness of the recording is then put back, which the model evens out.
-4. Praat, which made neither, measures the output against the recording.
+4. The output is measured against the recording, each from its sound alone: the
+   pitch by Praat's cross-correlation, the formants by the spectrum. Praat also
+   finds the pitch in step 2 and 3, by another method. The tests check the
+   measures on voices whose pitch and formants are known. Notes under 120 Hz
+   aren't measured.
 
 The output is 24 kHz for `convert`, the model's rate: nothing above 12 kHz.
 

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""What changed from one recording to another, by the numbers: Praat's, and not
-the estimates that the sounds were made with."""
+"""What changed from one recording to another, by the numbers: taken from
+the two sounds alone, and not from the estimates that one was made with."""
 
 import numpy as np
 import parselmouth
