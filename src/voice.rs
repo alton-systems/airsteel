@@ -9,7 +9,8 @@
 use std::sync::Arc;
 
 use fundsp::prelude::{
-    AudioNode, Envelope, FixedSvf, HighpassMode, Noise, PolySaw, PolySquare, Sine, SvfParams,
+    AudioNode, Envelope, FixedSvf, HighpassMode, Noise, PolySaw, PolySquare, Shape, Sine,
+    SvfParams, Tanh,
 };
 
 use crate::clock::StepTime;
@@ -165,6 +166,7 @@ struct Voice {
     release_in: Option<u64>,
     gains: [f32; 2],
     intensity: Line,
+    drive: Drive,
     /// A synth's pitch, as a MIDI number, and what is left of its drop.
     pitch: Line,
     drop: Line,
@@ -217,6 +219,7 @@ impl Voice {
             release_in: None,
             gains: [0.0; 2],
             intensity: Line::default(),
+            drive: Drive::new(0.0),
             pitch: Line::default(),
             drop: Line::default(),
             semitones: f32::NAN,
@@ -266,6 +269,7 @@ impl Voice {
         self.release_in = None;
         self.gains = [track.left, track.right];
         self.intensity = Line::at(note.intensity);
+        self.drive = Drive::new(track.drive);
         self.last = [0.0; 2];
         self.stopping = false;
         self.fade = 1.0;
@@ -278,7 +282,7 @@ impl Voice {
         let mut drum = |seconds: f32| self.frames_left = (seconds * rate).ceil() as u32;
         self.playing = match &track.sound {
             Sound::Synth(synth) => {
-                self.adsr = AdsrRamp::new(&synth.envelope, rate);
+                self.adsr = AdsrRamp::new(&synth.envelope, self.drive.steepest(), rate);
                 self.saw.reset();
                 self.square.reset();
                 self.pitch = Line::at(note.pitch.into());
@@ -344,6 +348,7 @@ impl Voice {
             self.playing = Playing::Nothing;
             return None;
         };
+        let [left, right] = [left, right].map(|sample| self.drive.shape(sample));
         let level = self.intensity.next() * self.fade;
         self.last = [left * self.gains[0] * level, right * self.gains[1] * level];
         if self.stopping {
@@ -393,6 +398,37 @@ impl Voice {
             }
         };
         Some([mono, mono])
+    }
+}
+
+/// A soft clipper. Full scale stays full scale, and what is under it comes
+/// up: `tanh(drive * x) / tanh(drive)`.
+struct Drive {
+    curve: Tanh,
+    /// The curve at full scale, or 0 for no drive.
+    full: f32,
+}
+
+impl Drive {
+    fn new(drive: f32) -> Self {
+        let mut curve = Tanh(drive);
+        let full = curve.shape(1.0);
+        Self { curve, full }
+    }
+
+    fn shape(&mut self, sample: f32) -> f32 {
+        match self.full {
+            0.0 => sample,
+            full => self.curve.shape(sample) / full,
+        }
+    }
+
+    /// How many times steeper it makes a sound near silence.
+    fn steepest(&self) -> f32 {
+        match self.full {
+            0.0 => 1.0,
+            full => self.curve.0 / full,
+        }
     }
 }
 
@@ -458,8 +494,11 @@ struct AdsrRamp {
 }
 
 impl AdsrRamp {
-    fn new(adsr: &Adsr, sample_rate: f32) -> Self {
-        let frames = |seconds: f32| (seconds.max(MIN_RAMP_SECONDS) * sample_rate).max(1.0);
+    /// `steepness` is how much faster than the envelope the sound will
+    /// change: what is driven needs a longer ramp not to click.
+    fn new(adsr: &Adsr, steepness: f32, sample_rate: f32) -> Self {
+        let shortest = MIN_RAMP_SECONDS * steepness;
+        let frames = |seconds: f32| (seconds.max(shortest) * sample_rate).max(1.0);
         Self {
             stage: Stage::Attack,
             level: 0.0,
@@ -513,7 +552,7 @@ mod tests {
             sustain: 0.5,
             release: 0.01,
         };
-        let mut ramp = AdsrRamp::new(&adsr, 10_000.0);
+        let mut ramp = AdsrRamp::new(&adsr, 1.0, 10_000.0);
         let take = |ramp: &mut AdsrRamp, n: usize| {
             let mut last = None;
             for _ in 0..n {

@@ -25,7 +25,7 @@ fn everything(tempo: u32, file: &str) -> String {
             "[[track]]\ninstrument = \"synth\"\nwave = \"{wave}\"\nrelease = 2\n\
              notes = \"40+43+47+50+53+57:1 60+64:3 . 30:3\"\n\
              [[track]]\ninstrument = \"synth\"\nwave = \"{wave}\"\nmono = true\nglide = 0.1\n\
-             pitch_drop = 30\nswing = 70\nnotes = \"33~ 36:2~ 40 41:3 . \"\n"
+             pitch_drop = 30\ndrive = 12\nswing = 70\nnotes = \"33~ 36:2~ 40 41:3 . \"\n"
         );
     }
     score

@@ -133,3 +133,26 @@ fn a_slide_does_not_click() {
     let slides = play("33@127~ 45@20~ 40@90~ 45@127~");
     assert!(slides < THRESHOLD, "a jump of {slides}");
 }
+
+#[test]
+fn a_driven_note_does_not_click() {
+    // The shortest ramps there are, and a wave too slow to hide a jump.
+    let play = |drive: u32| {
+        let mut rig = Rig::new(RATE);
+        rig.load(&format!(
+            "tempo = 120\nsteps_per_bar = 4\n[[track]]\ninstrument = \"synth\"\n\
+             wave = \"square\"\nattack = 0\nrelease = 0\nsustain = 1\ngain = 1\n\
+             drive = {drive}\nnotes = \"0 .:3\""
+        ));
+        rig.controller.play().unwrap();
+        rig.run(RATE as usize, 256);
+        // The square's own edges aside: around the start and the release.
+        let around = |at: usize| rig.biggest_jump(at.max(1)..at + 2_400);
+        around(0).max(around(24_000))
+    };
+    let clean = play(0);
+    for drive in [1, 10, 50] {
+        let driven = play(drive);
+        assert!(driven < clean * 1.5, "{driven} at {drive}, not {clean}");
+    }
+}

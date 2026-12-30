@@ -22,6 +22,7 @@ pub struct ProgramTrack {
     pub left: f32,
     pub right: f32,
     pub swing: Swing,
+    pub drive: f32,
     pattern_steps: u32,
     notes: Vec<Note>,
 }
@@ -57,6 +58,7 @@ impl Program {
                     left: track.gain * angle.cos(),
                     right: track.gain * angle.sin(),
                     swing: track.swing,
+                    drive: track.drive,
                     pattern_steps: track.pattern_steps,
                     notes: track.notes.clone(),
                 })

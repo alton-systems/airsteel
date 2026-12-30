@@ -21,6 +21,7 @@ pub const MIN_SWING: f64 = 50.0;
 pub const MAX_SWING: f64 = 75.0;
 pub const MAX_ENVELOPE_SECONDS: f64 = 10.0;
 pub const MAX_PITCH_DROP: f64 = 60.0;
+pub const MAX_DRIVE: f64 = 50.0;
 /// As MIDI has it.
 pub const MAX_VELOCITY: u32 = 127;
 const DEFAULT_VELOCITY: u32 = 100;
@@ -84,6 +85,8 @@ pub struct Track {
     pub pan: f32,
     /// Its own, or the score's.
     pub swing: Swing,
+    /// How hard it is pushed into distortion; 0 is clean.
+    pub drive: f32,
     /// How many steps before the pattern repeats: whole bars.
     pub pattern_steps: u32,
     /// In order of `step`.
@@ -160,6 +163,7 @@ struct RawTrack {
     gain: Option<f64>,
     pan: Option<f64>,
     swing: Option<f64>,
+    drive: Option<f64>,
     steps: Option<String>,
     notes: Option<String>,
     wave: Option<Wave>,
@@ -350,6 +354,7 @@ impl RawTrack {
             gain: within("gain", self.gain.unwrap_or(0.5), 0.0, MAX_GAIN)?,
             pan: within("pan", self.pan.unwrap_or(0.0), -1.0, 1.0)?,
             swing: self.swing.map_or(Ok(swing), Swing::from_percent)?,
+            drive: within("drive", self.drive.unwrap_or(0.0), 0.0, MAX_DRIVE)?,
             pattern_steps,
             notes,
         })
