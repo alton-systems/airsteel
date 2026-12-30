@@ -1,0 +1,45 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Trap hi-hats: sixteenths, with rolls. `x*2` is two hits in one step, thirty-
+; seconds; `x*3` a triplet; `x*4` sixty-fourths, a buzz. The same score as
+; trap-hats.toml.
+(tempo 142)
+(steps-per-bar 16)
+
+(track "kick"
+  (instrument "kick")
+  (drive 2)
+  (gain 0.55)
+  (steps (bars "X . . . . . . x . . X . . . . ."
+               "X . . . . . . x . . X . . x . .")))
+
+(track "snare"
+  (instrument "snare")
+  (gain 0.45)
+  ; On the third beat only, which makes it feel half as fast.
+  (steps (bars ". . . . . . . . X . . . . . . ."
+               ". . . . . . . . X . . . . . o*2 x")))
+
+(track "hat"
+  (instrument "hat")
+  (gain 0.3)
+  (pan 0.2)
+  (steps (bars "X . x . X . x*3 . X . x . X x*2 x*2 ."
+               "X . x . X x*3 x*3 . X . x x*2 X*4 x*4 o*6 o*8")))
+
+(track "808"
+  (instrument "synth")
+  (wave "sine")
+  (mono #t)
+  (glide 0.08)
+  (pitch-drop 24)
+  (pitch-time 0.05)
+  (decay 0.9)
+  (sustain 0.3)
+  (release 0.05)
+  (drive 6)
+  (duck "kick")
+  (duck-amount 0.6)
+  (duck-release 0.1)
+  (gain 0.35)
+  (notes (bars "a1:7@110 a1:3@90 a1:6@110"
+               "a1:7@110 a1:3@90 f1:3@110~ g1:3")))

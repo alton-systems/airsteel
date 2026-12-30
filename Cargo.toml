@@ -9,6 +9,12 @@ repository = "https://github.com/alton-systems/airsteel"
 description = "The audio engine behind airsteel, a live-coded music package for the ae editor"
 publish = false
 
+# The front, which reads .airs. It depends on the engine, and never the
+# other way around. `cargo run` and `cargo test` here are the engine's:
+# `-p airsteel` and `--workspace` for the rest.
+[workspace]
+members = ["front"]
+
 [dependencies]
 audio_thread_priority = { version = "0.38.0", default-features = false }
 cpal = "0.18.2"

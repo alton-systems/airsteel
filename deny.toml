@@ -49,3 +49,9 @@ exceptions = [{ crate = "unicode-ident", allow = ["Unicode-3.0"] }]
 
 [advisories]
 ignore = []
+
+# Ashilla isn't on crates.io. The front uses it, at one commit; the engine
+# never does.
+[sources]
+unknown-git = "deny"
+allow-git = ["https://github.com/alton-systems/ashilla"]

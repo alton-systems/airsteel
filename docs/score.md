@@ -5,6 +5,9 @@ pattern. It is made to be read, and to change little when the music
 changes little. The protocol's `load` takes the same thing as JSON
 ([`protocol.md`](protocol.md)).
 
+People and AI may write it in Ashilla instead, where a bar can have a name
+and be repeated: see [`.airs`](#airs-the-same-score-in-ashilla) at the end.
+
 ## A full example
 
 ```toml
@@ -267,3 +270,85 @@ error, not ignored.
   oldest, starting with those already released.
 - The sum of all tracks is cut at full scale. If it distorts, lower the
   gains.
+
+## `.airs`: the same score, in Ashilla
+
+An `.airs` file is a program in
+[Ashilla](https://github.com/alton-systems/ashilla), a small Lisp, that makes
+a score. `airsteel` runs it and hands the engine the plain result:
+
+```sh
+cargo run --release -p airsteel -- play examples/tamborzao.airs
+cargo run --release -p airsteel -- expand examples/tamborzao.airs
+```
+
+`play` reloads the file at the next bar when it changes, as with TOML, and a
+mistake leaves the old music playing. `expand` prints the plain score: every
+function done, and nothing left to compute.
+
+```scheme
+(tempo 130)
+(steps-per-bar 16)
+
+(define groove ". . . x . . X . . o . . X . . .")
+(define fill   ". . . x . . X . . o X X X o X x")
+(define line   "a1:3@110 a1:3@80 a1:4@110 a1:2~ c2:4")
+
+(track "snare"
+  (instrument "snare")
+  (gain 0.43)
+  (steps (bars (times 7 groove) fill)))        ; a fill every eight bars
+
+(track "bass"
+  (instrument "synth")
+  (mono #t)
+  (pitch-drop 19)
+  (gain 0.31)
+  (notes (bars (times 2 line) (transpose -4 line) (transpose -2 line))))
+```
+
+**Fields** are those above, with `-` for `_`: `steps-per-bar`, `pitch-drop`.
+Each is written `(field value)`: those of the bar by themselves, and a track's
+inside `(track "name" ...)`. A string has quotes, `true` and `false` are `#t`
+and `#f`, and a number may be a fraction, `1/3`.
+
+**Patterns** are the strings above. In `notes`, a note may also be a name: a
+letter, a `#` or a `b` if it has one, and the octave, from -1 to 9. `a1` is
+33, `c4` is 60, `eb4` and `d#4` are both 63. Three functions put patterns
+together:
+
+| Function | What it gives |
+|---|---|
+| `(bars p ...)` | the patterns one after the other. Each must be a whole number of bars |
+| `(times 4 p)` | the pattern, four times. Half a bar twice is a bar |
+| `(transpose -2 p)` | the notes moved by whole semitones. Only in `notes` |
+
+**A bar of the wrong length is an error**, which names the track and the bar:
+
+```text
+beat.airs: line 6, track "snare", bar 8: pattern 2 of `bars`: 15 steps, not 16: ". . . x . . X . . o X X X o X"
+```
+
+Write a string for each bar, and `bars` around them: in one long string, a bar
+that is short and one that is long make up for each other, and nobody can tell.
+A pickup is a whole bar that starts with rests.
+
+**The rest of Ashilla** is there too: `define`, `let`, `lambda`, `for-each`
+([the language](https://github.com/alton-systems/ashilla/blob/main/docs/language.md)).
+Tracks come in the order in which they run. A score can read no file and reach
+nothing outside itself, and one that takes over a second is stopped. The same
+text is always the same music.
+
+```scheme
+(tempo 120)
+(steps-per-bar 16)
+
+(define (four-on-the-floor name level)
+  (track name
+    (instrument name)
+    (gain level)
+    (steps (times 4 "X . . ."))))
+
+(four-on-the-floor "kick" 0.8)
+(four-on-the-floor "hat" (/ 0.8 4))
+```
