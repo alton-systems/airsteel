@@ -150,8 +150,8 @@ fn a_score_can_compute() {
 (steps-per-bar 4)
 (define (drum name level steps-of)
   (track name (instrument name) (gain level) (steps steps-of)))
-(for-each (lambda (name) (drum name 1/4 \"x...\")) '(\"kick\" \"snare\"))
-(begin (drum \"hat\" 0.5 \"xxxx\") (drum \"hat\" 0.5 \"o*2 . . .\"))";
+(map (lambda (name) (drum name 1/4 \"x...\")) '(\"kick\" \"snare\"))
+(list (drum \"hat\" 0.5 \"xxxx\") (drum \"hat\" 0.5 \"o*2 . . .\"))";
     let names: Vec<String> = song(source).tracks.into_iter().map(|t| t.name).collect();
     assert_eq!(names, ["kick", "snare", "hat", "hat"]);
 }
@@ -531,8 +531,14 @@ fn an_error_names_its_form() {
         ("(times 0 \"x\")", "a number from 1, not 0"),
         ("(times 1/2 \"x\")", "a number from 1, not 1/2"),
         ("(transpose 0.5 \"a1\")", "whole semitones, not 1/2"),
-        ("(transpose \"a1\")", "`transpose` got 1 values"),
-        ("(bars)", "`bars` got 0 values"),
+        (
+            "(transpose \"a1\")",
+            "expected 2 argument(s), got 1: it is written (transpose -2 pattern)",
+        ),
+        (
+            "(define p (bars))",
+            "at least 1 argument(s), got 0: it is written",
+        ),
         ("(bars \"x\" 3)", "takes patterns, not 3"),
         ("(tempo 100)", "`tempo` is given twice"),
         ("(swing)", "`swing` has no value"),
@@ -647,6 +653,169 @@ fn a_score_that_never_ends_is_stopped() {
     assert!(started.elapsed() < Duration::from_secs(10));
 }
 
+/// The cases of section 1 of Ashilla's `docs/research/host-functions.md`,
+/// which the records that the front once kept in `state` let through.
+#[test]
+fn a_score_cannot_touch_what_the_front_reads() {
+    let track = |notes: &str| format!("(track \"a\" (instrument \"synth\") (notes {notes}))");
+    let score = |forms: &str| format!("(tempo 120)\n(steps-per-bar 4)\n{forms}");
+    let good = song(&score(&track("(times 2 \"a1 .\")"))).to_string();
+
+    // A pattern made by hand is only a vector.
+    for forged in ["(vector '%pattern 0)", "(vector 'times 2 \"a1 .\")"] {
+        let e = error(&score(&format!(
+            "(define p (times 2 \"a1 .\"))\n{}",
+            track(forged)
+        )));
+        assert!(e.message.contains("`notes` takes a pattern, not #("), "{e}");
+        assert_eq!((e.line, e.track.as_deref()), (Some(4), Some("a")));
+    }
+
+    // One that was made can't be changed.
+    for change in [
+        "(vector-set! p 1 1)",
+        "(vector-fill! p 1)",
+        "(map-set! p 1 1)",
+    ] {
+        let e = error(&score(&format!(
+            "(define p (times 2 \"a1 .\"))\n{change}\n{}",
+            track("p")
+        )));
+        assert!(e.message.contains("got #<times>"), "{change}: {e}");
+        assert_eq!(e.line, Some(4), "{e}");
+    }
+
+    // Nothing of the score is in `state`: there is nothing there to erase.
+    let source = score(&format!(
+        "{}\n(map-set! state '%items '())\n(for-each (lambda (k) (map-delete! state k)) (map-keys state))",
+        track("(times 2 \"a1 .\")")
+    ));
+    assert_eq!(song(&source).to_string(), good);
+    let e = error(&score("(if (null? (map-keys state)) (error \"empty\"))"));
+    assert!(e.message.contains("empty"), "{e}");
+
+    // Still so: a wrong value is found when the score is read, and by then no
+    // `try` is waiting. Only the number of values is checked by the call.
+    let e = error(&score("(try (times 0 \"x...\") (lambda (e) \"x...\"))"));
+    assert!(e.message.contains("a number from 1, not 0"), "{e}");
+    assert_eq!((e.line, e.column), (Some(3), Some(13)));
+    let caught = track("(try (times \"a1 .\") (lambda (e) (times 2 \"a1 .\")))");
+    assert_eq!(song(&score(&caught)).to_string(), good);
+}
+
+// ---- what the forms return ----
+
+#[test]
+fn what_any_form_returns_is_played() {
+    let track = |name: &str| format!("(track \"{name}\" (instrument \"hat\") (steps \"x...\"))");
+    let (a, b) = (track("a"), track("b"));
+    for (forms, names) in [
+        (format!("{a} {b}"), &["a", "b"][..]),
+        // Kept, and returned by a later form, in its order.
+        (
+            format!("(define verse {a})\n(define chorus {b})\n(list chorus verse)"),
+            &["b", "a"],
+        ),
+        (format!("(define verse {a}) {b} verse"), &["b", "a"]),
+        (format!("(define all (list {a} {b})) all"), &["a", "b"]),
+        // Lists in lists, and what is of no use to a score.
+        (
+            format!("(list 1 (list {a} \"x\" '()) (list {b}))"),
+            &["a", "b"],
+        ),
+        (format!("(let ((t {a})) t)"), &["a"]),
+        (format!("(define (f) {a}) (list (f) (f))"), &["a", "a"]),
+        // A pattern may play nowhere.
+        (
+            format!("(times 2 \"x.\") (define p (bars \"x\")) (begin (bars \"x\") {a})"),
+            &["a"],
+        ),
+        (format!("(define both (list (swing 60) {a})) both"), &["a"]),
+    ] {
+        let song = song(&format!("(list (tempo 120) (steps-per-bar 4))\n{forms}"));
+        let found: Vec<&str> = song.tracks.iter().map(|t| &*t.name).collect();
+        assert_eq!(found, names, "{forms}");
+    }
+}
+
+#[test]
+fn what_no_form_returns_is_an_error_where_it_was_made() {
+    let start = "(tempo 120)\n(steps-per-bar 4)\n";
+    let rest = "(instrument \"hat\") (steps \"x...\"))";
+    for (forms, says) in [
+        (
+            format!("(define verse\n  ¶(track \"a\" {rest})"),
+            "no form returns this track",
+        ),
+        (
+            format!("(begin ¶(track \"a\" {rest} (track \"b\" {rest})"),
+            "no form returns this track",
+        ),
+        // In a function, where the call is written.
+        (
+            format!("(define (drum name)\n  ¶(track name {rest})\n(for-each drum '(\"a\" \"b\"))"),
+            "with `map`, not `for-each`",
+        ),
+        (
+            format!("(vector ¶(track \"a\" {rest})"),
+            "no form returns this track",
+        ),
+        (
+            "(define s\n ¶(swing 60))".into(),
+            "no form returns this `swing`",
+        ),
+        (
+            "(begin ¶(swing 60) 1)".into(),
+            "no form returns this `swing`",
+        ),
+        // The first of many.
+        (
+            format!("(define s ¶(swing 60)) (define a (track \"a\" {rest})"),
+            "no form returns this `swing`",
+        ),
+        // Once is right, and twice is doubled.
+        (
+            format!("(define a ¶(track \"a\" {rest})\na\n(list a)"),
+            "returned twice",
+        ),
+        (
+            format!("(let ((a ¶(track \"a\" {rest})) (list a a))"),
+            "returned twice",
+        ),
+    ] {
+        let (source, line, column) = marked(&format!("{start}{forms}"));
+        let e = error(&source);
+        assert!(e.message.contains(says), "{e}\n{source}");
+        assert_eq!(
+            (e.line, e.column),
+            (Some(line), Some(column)),
+            "{e}\n{source}"
+        );
+        // Its form is the one that made it.
+        assert!(e.form.is_some(), "{e}");
+    }
+    let e = error("(tempo 120)\n(steps-per-bar 4)\n(define t (tempo 90)) (list t)");
+    assert!(e.message.contains("`tempo` is given twice"), "{e}");
+}
+
+/// A pattern used in many places is one use of its function.
+#[test]
+fn a_pattern_is_one_use_wherever_it_is_returned() {
+    use Function::{Bars, Times};
+    // The first `times` is the one that plays nowhere.
+    let source = "(tempo 120)\n(steps-per-bar 4)\n(define lost (times 4 \"a1\"))
+        (define two (times 2 \"a1 .\"))\n(define t (track \"b\" (notes (bars two two))))
+        two\n(list t)";
+    let song = song(&source.replace("(notes", "(instrument \"synth\") (notes"));
+    assert_eq!(way(&song, 2), [(Bars, 1, 1), (Times, 2, 2)]);
+    assert_eq!(way(&song, 6), [(Bars, 1, 2), (Times, 2, 2)]);
+    // The track is of the form that made it.
+    assert_eq!(
+        song.tracks[0].at().start,
+        source.find("(define t ").unwrap()
+    );
+}
+
 /// Whatever the text: a score or an error with a message, never a panic.
 #[test]
 fn spoiled_scores_are_refused_or_read() {
@@ -676,11 +845,14 @@ fn spoiled_scores_are_refused_or_read() {
         "0.1",
         "1/0",
         "-",
-        "%use",
-        "(%add 1)",
-        "(%add '(use bars (1)))",
-        "(%add '(track \"a\" 3))",
-        "#(%pattern 9)",
+        "%track",
+        "(%track 1)",
+        "(%track \"a\" 3)",
+        "(%track \"a\" (vector (bars \"x\")))",
+        "(%track \"a\" (vector 'notes (tempo 3)))",
+        "(list ",
+        "(define a ",
+        "define",
         "state",
     ];
     let examples = ["examples/tamborzao.airs", "examples/trap-hats.airs"].map(read);

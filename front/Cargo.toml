@@ -11,5 +11,5 @@ publish = false
 
 [dependencies]
 airsteel-engine = { path = ".." }
-ashilla = { git = "https://github.com/alton-systems/ashilla", rev = "697f1fa0658c5c7174302d7c1f1827c3e4e24f05" }
+ashilla = { git = "https://github.com/alton-systems/ashilla", rev = "f6520324b99c27a090dadd8ad2fd463fe3bdf894" }
 serde_json = "1.0.157"

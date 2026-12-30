@@ -10,7 +10,7 @@ use ashilla::Data;
 use serde_json::{Map, json};
 
 use crate::error::{Error, Wrong};
-use crate::eval::{Evaluated, Form, Found, RawField, evaluate};
+use crate::eval::{Evaluated, Form, Found, RawField, evaluate, shown};
 use crate::pattern::{Arg, Kind, Made, Pattern, Word};
 
 #[derive(Debug)]
@@ -245,8 +245,8 @@ impl Field {
             _ => return Ok(Self::plain(raw, before)?),
         };
         let value = raw.only_value(before)?;
-        let pattern = Arg::new(value, made.len())
-            .ok_or_else(|| format!("`{}` takes a pattern, not {}", raw.name, value.data))?;
+        let pattern = Arg::new(value)
+            .ok_or_else(|| format!("`{}` takes a pattern, not {}", raw.name, shown(&value.data)))?;
         let pattern = Pattern::expand(source, &pattern, made, kind, steps_per_bar)?;
         Ok(Self {
             name: raw.name,
@@ -261,10 +261,13 @@ impl Field {
                 name: raw.name,
                 value: Value::Plain(value),
             }),
-            Data::Vector(_) => Err(format!("`{}` doesn't take a pattern", raw.name)),
+            _ if raw.values[0].made.is_some() => {
+                Err(format!("`{}` doesn't take a pattern", raw.name))
+            }
             _ => Err(format!(
-                "`{}` takes a number, a string, #t or #f, not {value}",
-                raw.name
+                "`{}` takes a number, a string, #t or #f, not {}",
+                raw.name,
+                shown(&value)
             )),
         }
     }

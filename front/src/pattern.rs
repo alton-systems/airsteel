@@ -57,8 +57,6 @@ pub struct Made {
     pub recipe: Recipe,
     /// Which use of that function it was, from 1.
     pub nth: u32,
-    /// How many functions there are from here to the deepest string.
-    pub depth: u32,
 }
 
 /// Where a word came from.
@@ -229,8 +227,8 @@ impl Expansion<'_> {
         }
     }
 
-    /// Adds a pattern, `shift` semitones up. It nests no deeper than `Made`
-    /// allows, and every string adds a step, so it ends.
+    /// Adds a pattern, `shift` semitones up. It nests no deeper than what
+    /// Ashilla returns can, and every string adds a step, so it ends.
     fn add(&mut self, from: &Arg, shift: i32) -> Result<(), Wrong> {
         let id = match from {
             Arg::Text { text, at } => return self.add_text(text, at.as_ref(), shift),

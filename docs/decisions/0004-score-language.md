@@ -160,6 +160,29 @@ It is in `front/`, the crate `airsteel`. What was open, and what was chosen:
   written with rests.
 - **A field with a `_` is refused** in `.airs`: one name for each thing.
 
+## Amendment, 2026-12-30: what a score returns
+
+Ashilla has constructors since its `f652032`: a host names a function, and a
+call of it is a value that only says how it was called. `bars`, `times`,
+`transpose`, the settings and what `track` calls are now those, in place of the
+records that the front kept in the score's `state`. The work is still done in
+Rust, on the same words.
+
+- **A score can't touch what the front reads.** Before, it could make a pattern
+  by hand, change one, or erase a track, with no error.
+- **What plays is what the top-level forms return**: a track, a setting, or a
+  list of them, in that order. Before, a track played because it had run.
+- **One that no form returns is an error**, at the call that made it, judged
+  when the whole file has run: a track may be defined first and returned
+  later. A track returned twice is an error too. A pattern that isn't used is
+  not: it is normal while composing.
+- **`(for-each drum names)` is now `(map drum names)`**, and tracks made in one
+  `begin` go in a `list`.
+- **`try` still doesn't catch a wrong value** given to one of them, only a
+  wrong number of values.
+- A pattern that is wrong and that nothing uses isn't told, since the front
+  never gets it. Its number of values is still checked.
+
 ## Amendment, 2026-12-30: the studio
 
 `studio/` uses the map, which closes 13 and 14 on its side too.
