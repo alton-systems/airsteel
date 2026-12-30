@@ -326,7 +326,7 @@ dependencies = [
 [[package]]
 name = "ashilla"
 version = "0.0.0"
-source = "git+https://github.com/alton-systems/ashilla?rev=697f1fa0658c5c7174302d7c1f1827c3e4e24f05#697f1fa0658c5c7174302d7c1f1827c3e4e24f05"
+source = "git+https://github.com/alton-systems/ashilla?rev=f6520324b99c27a090dadd8ad2fd463fe3bdf894#f6520324b99c27a090dadd8ad2fd463fe3bdf894"
 
 [[package]]
 name = "ashpd"

@@ -338,9 +338,28 @@ A wrong word is told the same way, by its own line and column. Only a string
 that the score computes was written nowhere: then the line is where the track
 starts.
 
-**The rest of Ashilla** is there too: `define`, `let`, `lambda`, `for-each`
+**What plays is what the file returns.** Each expression at the top level may
+return a track, a setting such as `(tempo 120)`, or a list of them, and the
+tracks are in that order. So a track can have a name, and be used later:
+
+```scheme
+(tempo 120)
+(steps-per-bar 4)
+
+(define verse (track "verse" (instrument "hat") (steps "x.x.")))
+(define chorus (track "chorus" (instrument "kick") (steps "x...")))
+(list verse chorus)
+```
+
+A track or a setting that nothing returns is an error, at the line and column
+where it was made, and so is a track returned twice, which would play doubled.
+To make many, use `map`, which returns them, and not `for-each`, which doesn't.
+A pattern that nothing uses yet is fine.
+
+**The rest of Ashilla** is there too: `define`, `let`, `lambda`, `map`
 ([the language](https://github.com/alton-systems/ashilla/blob/main/docs/language.md)).
-Tracks come in the order in which they run. A score can read no file and reach
+`try` doesn't catch a wrong value given to `bars`, `times`, `transpose` or
+`track`: it is found when the file is read, after the `try` is over. A score can read no file and reach
 nothing outside itself, and one that takes over a second is stopped. The same
 text is always the same music.
 

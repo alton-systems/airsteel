@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Runs a score in Ashilla, form by form, and takes what each one left.
+//! Runs a score in Ashilla, form by form, and reads what each one returns.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,10 +20,22 @@ const LIMITS: Limits = Limits {
     fuel: 50_000_000,
 };
 const BUDGET: Duration = Duration::from_secs(1);
-/// How many times a score may use `bars`, `times` and `transpose`, and how
-/// deep one may be inside another.
+/// How many patterns, tracks and settings a score may make.
 const MAX_USES: usize = 10_000;
-const MAX_DEPTH: u32 = 64;
+
+/// What the macro `track` calls.
+const TRACK: &str = "%track";
+const SETTINGS: [&str; 4] = ["tempo", "steps-per-bar", "beats-per-bar", "swing"];
+
+/// How a function that makes a pattern is written.
+fn written(function: &str) -> Option<&'static str> {
+    match function {
+        "bars" => Some("(bars pattern ...)"),
+        "times" => Some("(times 4 pattern)"),
+        "transpose" => Some("(transpose -2 pattern)"),
+        _ => None,
+    }
+}
 
 /// One expression at the top level of the file.
 #[derive(Debug, Clone)]
@@ -65,6 +78,8 @@ pub struct Found {
     pub data: Data,
     /// Its bytes in the file, for a string or a number that wasn't computed.
     pub at: Option<Range<usize>>,
+    /// Its place in the list of patterns made, if a function made it.
+    pub made: Option<usize>,
 }
 
 /// `(name value ...)`, for the whole score or in a track, not looked at yet.
@@ -81,13 +96,13 @@ pub struct RawTrack {
     pub form: Form,
 }
 
-/// What a file left when it ran.
+/// What the forms of a file returned.
 #[derive(Debug, Default)]
 pub struct Evaluated {
     pub settings: Vec<(RawField, Form)>,
     pub tracks: Vec<RawTrack>,
-    /// What `bars`, `times` and `transpose` made, in order. A pattern refers
-    /// only to those before it.
+    /// What `bars`, `times` and `transpose` made, of what was returned. A
+    /// pattern refers only to those before it.
     pub made: Vec<Made>,
 }
 
@@ -99,36 +114,50 @@ pub fn evaluate(source: &str) -> Result<Evaluated, Error> {
 
 fn evaluate_within(source: &str, limits: Limits) -> Result<Evaluated, Error> {
     let host = Host::new(".");
-    let mut package = Package::new("score", &[], &host, limits)
-        .and_then(|mut package| package.run(PRELUDE).map(|_| package))
-        .map_err(|e| Error {
-            message: format!("Ashilla didn't start: {e}"),
-            ..Error::default()
-        })?;
+    let mut package = package(&host, limits).map_err(|e| Error {
+        message: format!("Ashilla didn't start: {e}"),
+        ..Error::default()
+    })?;
     let run = package.with_budget(BUDGET, |package| {
-        let mut evaluated = Evaluated::default();
-        let mut sources = Sources {
+        let mut reading = Reading {
+            source,
             first: package.source() + 1,
-            starts: Vec::new(),
+            forms: Vec::new(),
+            calls: Vec::new(),
+            uses: HashMap::new(),
+            patterns: HashMap::new(),
+            evaluated: Evaluated::default(),
         };
         for (start, end) in locate::expressions(source) {
             let form = Form::new(source, start..end);
-            sources.starts.push(start);
-            let left = package
-                .run(&source[start..end])
-                .and_then(|_| package.call("%take", &[]))
-                .map_err(|e| {
-                    let at = sources.place_of(package.error_place());
-                    form.error(says(e, source, end))
-                        .at(source, at.map(|at| at.start))
-                })?;
-            evaluated
-                .take(left, &form, |path| sources.place_of(package.place(path)))
-                .map_err(|wrong| form.error(wrong.message).at(source, wrong.at))?;
+            reading.forms.push(form.clone());
+            let returned = package.run(&source[start..end]).map_err(|e| {
+                let at = reading.place_of(package.error_place());
+                form.error(says(e, source, end))
+                    .at(source, at.map(|at| at.start))
+            })?;
+            reading.add_calls(package).map_err(|e| form.error(e))?;
+            reading.take(package, returned, &mut Vec::new())?;
         }
-        Ok(evaluated)
+        reading.finish()
     });
     run.value
+}
+
+/// Ashilla with the functions of a score. Those that make a pattern are
+/// checked for how many values they take when they are called, and all else
+/// is checked here, when a form returns what they made.
+fn package(host: &Host, limits: Limits) -> Result<Package, Ashilla> {
+    let mut package = Package::new("score", &[], host, limits)?;
+    package.constructor("bars", 1..)?;
+    package.constructor("times", 2..=2)?;
+    package.constructor("transpose", 2..=2)?;
+    package.constructor(TRACK, 1..)?;
+    for name in SETTINGS {
+        package.constructor(name, ..)?;
+    }
+    package.run(PRELUDE)?;
+    Ok(package)
 }
 
 /// An error of Ashilla's, in words for who wrote the score.
@@ -137,178 +166,290 @@ fn says(error: Ashilla, source: &str, end: usize) -> String {
         // It counted bytes from the start of the form. Read again up to
         // here, it counts them from the start of the file.
         Ashilla::Syntax(message) => ashilla::read_only(&source[..end]).err().unwrap_or(message),
-        Ashilla::Compile(message) | Ashilla::Raised(message) => message,
+        Ashilla::Compile(message) => message,
+        // Of the wrong number of values: `times: expected 2 argument(s), ...`.
+        Ashilla::Raised(message) => match message.split_once(": expected ") {
+            Some((name, _)) => match written(name) {
+                Some(written) => format!("{message}: it is written {written}"),
+                None => message,
+            },
+            None => message,
+        },
         Ashilla::Interrupted | Ashilla::OutOfFuel => "it takes too long: does it ever end?".into(),
+        Ashilla::Host(message) if message.starts_with("too deep") => {
+            "patterns or lists one inside another, over 60 deep".into()
+        }
         other => other.to_string(),
     }
 }
 
-impl Evaluated {
-    /// Takes the list that `score.ashl` wrote while a form ran.
-    /// `place` says where the value at a position in it was written.
-    fn take(
-        &mut self,
-        left: Data,
-        form: &Form,
-        place: impl Fn(&[usize]) -> Option<Range<usize>>,
-    ) -> Result<(), Wrong> {
-        // The values from `first` on in the part of an item.
-        let found = |values: Vec<Data>, item: usize, part: usize, first: usize| {
-            let values = values.into_iter().enumerate().skip(first);
-            values
-                .map(|(i, data)| Found {
-                    data,
-                    at: place(&[item, part, i]),
-                })
-                .collect::<Vec<_>>()
-        };
-        for (i, item) in list(left).into_iter().enumerate() {
-            let mut item = list(item).into_iter();
-            match (item.next(), item.next()) {
-                (Some(Data::Sym(kind)), Some(Data::Sym(name))) if kind == "setting" => {
-                    let values = item.next().map(list).unwrap_or_default();
-                    let values = found(values, i, 2, 0);
-                    self.settings
-                        .push((RawField { name, values }, form.clone()));
-                }
-                (Some(Data::Sym(kind)), Some(Data::Sym(function))) if kind == "use" => {
-                    let args = item.next().map(list).unwrap_or_default();
-                    let made = self.make(&function, found(args, i, 2, 0))?;
-                    self.made.push(made);
-                }
-                (Some(Data::Sym(kind)), Some(Data::Str(name))) if kind == "track" => {
-                    let fields = item
-                        .enumerate()
-                        .map(|(part, field)| {
-                            let field = list(field);
-                            match field.first() {
-                                Some(Data::Sym(name)) => Ok(RawField {
-                                    name: name.clone(),
-                                    values: found(field, i, part + 2, 1),
-                                }),
-                                _ => Err("a field is written (name value)".to_owned()),
-                            }
-                        })
-                        .collect::<Result<_, _>>()?;
-                    let form = form.clone();
-                    self.tracks.push(RawTrack { name, fields, form });
-                }
-                (_, Some(name)) => {
-                    return Err(Wrong {
-                        message: format!("a track's name is a string, not {name}"),
-                        at: place(&[i, 1]).map(|at| at.start),
-                        ..Wrong::default()
-                    });
-                }
-                _ => return Err("this isn't part of a score".to_owned().into()),
-            }
+/// A call that made a pattern, a track or a setting.
+struct Call {
+    name: String,
+    /// Which use of that function it was, from 1.
+    nth: u32,
+    /// Its bytes in the file.
+    at: Option<Range<usize>>,
+    /// The form that was running.
+    form: usize,
+    /// Whether a form returned what it made: not looked at for a pattern.
+    returned: bool,
+}
+
+/// A file being read.
+struct Reading<'a> {
+    source: &'a str,
+    /// The number of the package's source that is the first form.
+    first: u32,
+    forms: Vec<Form>,
+    /// Every call, whatever became of what it made. Ashilla numbers them
+    /// from 1.
+    calls: Vec<Call>,
+    /// How many of them each function has.
+    uses: HashMap<String, u32>,
+    /// From the number of a pattern's call to its place in `made`.
+    patterns: HashMap<u64, usize>,
+    evaluated: Evaluated,
+}
+
+impl Reading<'_> {
+    /// The bytes of the file that something was written in, its quotes or
+    /// parentheses included. `None` for what was computed.
+    fn place_of(&self, place: Option<Place>) -> Option<Range<usize>> {
+        let place = place?;
+        let form = place.source.checked_sub(self.first)?;
+        let start = self.forms.get(form as usize)?.at.start;
+        Some(start + place.start..start + place.end)
+    }
+
+    /// Notes the calls that the form that just ran made.
+    fn add_calls(&mut self, package: &Package) -> Result<(), String> {
+        if self.calls.len() + package.made().len() > MAX_USES {
+            return Err(format!("over {MAX_USES} patterns and tracks"));
+        }
+        for call in package.made() {
+            let nth = self.uses.entry(call.name.to_owned()).or_default();
+            *nth += 1;
+            let nth = *nth;
+            self.calls.push(Call {
+                name: call.name.to_owned(),
+                nth,
+                at: self.place_of(call.place),
+                form: self.forms.len() - 1,
+                returned: false,
+            });
         }
         Ok(())
     }
 
-    fn make(&self, function: &str, args: Vec<Found>) -> Result<Made, Wrong> {
-        let written = match function {
-            "bars" => "(bars pattern ...)",
-            "times" => "(times 4 pattern)",
-            _ => "(transpose -2 pattern)",
-        };
-        let wrong = |what: String| format!("{what}: it is written {written}");
-        // Says what was given, and points at it.
-        let not = |takes: &str, given: &Found| Wrong {
-            message: wrong(format!("`{function}` takes {takes}, not {}", given.data)),
-            at: given.at.as_ref().map(|at| at.start),
-            ..Wrong::default()
-        };
-        let pattern =
-            |given: &Found| Arg::new(given, self.made.len()).ok_or_else(|| not("patterns", given));
-        let recipe = match (function, &args[..]) {
-            ("bars", [_, ..]) => Recipe::Bars(args.iter().map(pattern).collect::<Result<_, _>>()?),
-            ("times", [n, of]) => {
-                let n = n.data.as_int().and_then(|n| u32::try_from(n).ok());
-                let n = n
-                    .filter(|n| *n >= 1)
-                    .ok_or_else(|| not("a number from 1", &args[0]))?;
-                Recipe::Times(n, pattern(of)?)
+    fn call(&self, serial: u64) -> &Call {
+        &self.calls[serial as usize - 1]
+    }
+
+    /// An error in what a call made: at `wrong.at`, or at the call.
+    fn error(&self, serial: u64, wrong: Wrong) -> Error {
+        let call = self.call(serial);
+        let at = wrong.at.or(call.at.as_ref().map(|at| at.start));
+        self.forms[call.form]
+            .error(wrong.message)
+            .at(self.source, at)
+    }
+
+    /// Takes what a form returned: a track, a setting, or a list of them, at
+    /// `path` in its result. A pattern is checked, though it plays nowhere
+    /// yet. The rest is of no use to a score.
+    fn take(
+        &mut self,
+        package: &Package,
+        returned: Data,
+        path: &mut Vec<usize>,
+    ) -> Result<(), Error> {
+        let mut made = match returned {
+            Data::List(items) => {
+                for (i, item) in items.into_iter().enumerate() {
+                    path.push(i);
+                    self.take(package, item, path)?;
+                    path.pop();
+                }
+                return Ok(());
             }
-            ("transpose", [by, of]) => {
-                let by = by.data.as_int().filter(|by| (-127..=127).contains(by));
-                let by = by.ok_or_else(|| not("whole semitones", &args[0]))?;
-                Recipe::Transpose(by as i32, pattern(of)?)
-            }
-            _ => return Err(wrong(format!("`{function}` got {} values", args.len())).into()),
+            Data::Made(made) => *made,
+            _ => return Ok(()),
         };
-        if self.made.len() >= MAX_USES {
-            return Err(format!("over {MAX_USES} uses of bars, times and transpose").into());
+        if written(&made.name).is_some() {
+            self.pattern(package, &mut made, path)?;
+            return Ok(());
         }
-        let depth = 1 + recipe
-            .args()
+        let serial = made.serial;
+        let again = std::mem::replace(&mut self.calls[serial as usize - 1].returned, true);
+        let form = self.forms[self.call(serial).form].clone();
+        if made.name != TRACK {
+            let values = self.found(package, made.args, 0, path)?;
+            let name = made.name;
+            self.evaluated
+                .settings
+                .push((RawField { name, values }, form));
+            return Ok(());
+        }
+        if again {
+            let message = "this track is returned twice, so it would play doubled";
+            return Err(self.error(serial, message.to_owned().into()));
+        }
+        let mut args = made.args.into_iter().enumerate();
+        let name = match args.next() {
+            Some((_, Data::Str(name))) => name,
+            other => {
+                let given = other.map_or(Data::Unspecified, |(_, given)| given);
+                path.push(0);
+                let at = self.place_of(package.place(path));
+                let wrong = Wrong {
+                    message: format!("a track's name is a string, not {}", shown(&given)),
+                    at: at.map(|at| at.start),
+                    ..Wrong::default()
+                };
+                return Err(self.error(serial, wrong));
+            }
+        };
+        let mut fields = Vec::new();
+        for (i, field) in args {
+            let (name, values) = match field {
+                Data::Vector(values) => match values.first() {
+                    Some(Data::Sym(name)) => (name.clone(), values),
+                    _ => return Err(self.error(serial, not_a_field())),
+                },
+                _ => return Err(self.error(serial, not_a_field())),
+            };
+            path.push(i);
+            let values = self.found(package, values, 1, path)?;
+            path.pop();
+            fields.push(RawField { name, values });
+        }
+        self.evaluated.tracks.push(RawTrack { name, fields, form });
+        Ok(())
+    }
+
+    /// The values from `first` on, of what is at `path`.
+    fn found(
+        &mut self,
+        package: &Package,
+        values: Vec<Data>,
+        first: usize,
+        path: &mut Vec<usize>,
+    ) -> Result<Vec<Found>, Error> {
+        let mut found = Vec::new();
+        for (i, mut data) in values.into_iter().enumerate().skip(first) {
+            path.push(i);
+            let made = match &mut data {
+                Data::Made(made) if written(&made.name).is_some() => {
+                    Some(self.pattern(package, made, path)?)
+                }
+                _ => None,
+            };
+            let at = self.place_of(package.place(path));
+            path.pop();
+            found.push(Found { data, at, made });
+        }
+        Ok(found)
+    }
+
+    /// The place in the list of a pattern, which is at `path`, put there with
+    /// those inside it if it is new. It takes the arguments out of `made`.
+    fn pattern(
+        &mut self,
+        package: &Package,
+        made: &mut ashilla::Made,
+        path: &mut Vec<usize>,
+    ) -> Result<usize, Error> {
+        if let Some(id) = self.patterns.get(&made.serial) {
+            return Ok(*id);
+        }
+        let args = self.found(package, std::mem::take(&mut made.args), 0, path)?;
+        let recipe = recipe(&made.name, &args).map_err(|wrong| self.error(made.serial, wrong))?;
+        let nth = self.call(made.serial).nth;
+        let id = self.evaluated.made.len();
+        self.evaluated.made.push(Made { recipe, nth });
+        self.patterns.insert(made.serial, id);
+        Ok(id)
+    }
+
+    /// What the whole file returned, unless a track or a setting is in none
+    /// of it.
+    fn finish(self) -> Result<Evaluated, Error> {
+        let lost = self
+            .calls
             .iter()
-            .filter_map(|arg| match arg {
-                Arg::Made(id) => Some(self.made[*id].depth),
-                Arg::Text { .. } => None,
-            })
-            .max()
-            .unwrap_or(0);
-        if depth > MAX_DEPTH {
-            return Err(format!(
-                "bars, times and transpose, one inside another over {MAX_DEPTH} deep"
-            )
-            .into());
+            .position(|call| !call.returned && written(&call.name).is_none());
+        let Some(i) = lost else {
+            return Ok(self.evaluated);
+        };
+        let message = match self.calls[i].name.as_str() {
+            TRACK => "no form returns this track, so it wouldn't play: \
+                      return it, or a list of tracks (with `map`, not `for-each`)"
+                .to_owned(),
+            name => format!("no form returns this `{name}`, so it would do nothing"),
+        };
+        Err(self.error(i as u64 + 1, message.into()))
+    }
+}
+
+fn not_a_field() -> Wrong {
+    "a field is written (name value)".to_owned().into()
+}
+
+/// A value, as an error says it.
+pub fn shown(data: &Data) -> String {
+    match data {
+        Data::Made(made) if made.name == TRACK => "a track".into(),
+        Data::Made(made) => format!("what `{}` gives", made.name),
+        data => data.to_string(),
+    }
+}
+
+/// What a function was asked to do.
+fn recipe(function: &str, args: &[Found]) -> Result<Recipe, Wrong> {
+    let wrong = |what: String| {
+        let written = written(function).unwrap_or_default();
+        format!("{what}: it is written {written}")
+    };
+    // Says what was given, and points at it.
+    let not = |takes: &str, given: &Found| Wrong {
+        message: wrong(format!(
+            "`{function}` takes {takes}, not {}",
+            shown(&given.data)
+        )),
+        at: given.at.as_ref().map(|at| at.start),
+        ..Wrong::default()
+    };
+    let pattern = |given: &Found| Arg::new(given).ok_or_else(|| not("patterns", given));
+    match (function, args) {
+        ("bars", [_, ..]) => Ok(Recipe::Bars(
+            args.iter().map(pattern).collect::<Result<_, _>>()?,
+        )),
+        ("times", [n, of]) => {
+            let times = n.data.as_int().and_then(|n| u32::try_from(n).ok());
+            let times = times.filter(|n| *n >= 1);
+            let times = times.ok_or_else(|| not("a number from 1", n))?;
+            Ok(Recipe::Times(times, pattern(of)?))
         }
-        let function = recipe.function();
-        let earlier = self.made.iter().filter(|m| m.recipe.function() == function);
-        Ok(Made {
-            nth: earlier.count() as u32 + 1,
-            recipe,
-            depth,
-        })
+        ("transpose", [by, of]) => {
+            let semitones = by.data.as_int().filter(|by| (-127..=127).contains(by));
+            let semitones = semitones.ok_or_else(|| not("whole semitones", by))?;
+            Ok(Recipe::Transpose(semitones as i32, pattern(of)?))
+        }
+        _ => Err(wrong(format!("`{function}` got {} values", args.len())).into()),
     }
 }
 
 impl Arg {
-    /// A pattern as Ashilla gives it: a string, or the number of one of the
-    /// `made` patterns.
-    pub fn new(found: &Found, made: usize) -> Option<Self> {
+    /// A pattern as Ashilla gives it: a string, or what a function made.
+    pub fn new(found: &Found) -> Option<Self> {
         match &found.data {
             Data::Str(text) => Some(Self::Text {
                 text: Arc::from(text.as_str()),
                 at: found.at.clone(),
             }),
-            Data::Vector(items) => match &items[..] {
-                [Data::Sym(tag), Data::Int(id)] if tag == "%pattern" => usize::try_from(*id)
-                    .ok()
-                    .filter(|id| *id < made)
-                    .map(Self::Made),
-                _ => None,
-            },
-            _ => None,
+            _ => found.made.map(Self::Made),
         }
-    }
-}
-
-/// The sources that a package was given, one for each form.
-struct Sources {
-    /// The number of the first.
-    first: u32,
-    /// The byte of the file that each starts at.
-    starts: Vec<usize>,
-}
-
-impl Sources {
-    /// The bytes of the file that a string or a number was written in, quotes
-    /// included. `None` for one that was computed.
-    fn place_of(&self, place: Option<Place>) -> Option<Range<usize>> {
-        let place = place?;
-        let form = place.source.checked_sub(self.first)?;
-        let start = self.starts.get(form as usize)?;
-        Some(start + place.start..start + place.end)
-    }
-}
-
-fn list(data: Data) -> Vec<Data> {
-    match data {
-        Data::List(items) | Data::Vector(items) => items,
-        _ => Vec::new(),
     }
 }
 
@@ -351,16 +492,17 @@ mod tests {
         let line = bars(|_| word.repeat(MAX_STEPS_PER_BAR as usize));
         format!(
             "(tempo 120)\n(steps-per-bar {MAX_STEPS_PER_BAR})\n(define line (list {line}))\n\
-             (let loop ((n 0))\n  (if (< n {MAX_TRACKS})\n    (begin\n\
+             (let loop ((n 0) (all '()))\n  (if (= n {MAX_TRACKS})\n    all\n\
+             (loop (+ n 1) (cons\n\
              (track \"a\" (instrument \"synth\") (gain 0.5)\n\
              (notes (apply bars (map (lambda (bar) (transpose 1 bar)) line))))\n\
-             (loop (+ n 1)))))"
+             all))))"
         )
     }
 
     /// With half of what a score has, so that there is room for its own work.
-    /// The second takes the most: 13 MB, and 1 fuel in 70, with Ashilla at
-    /// `697f1fa`.
+    /// The second takes the most: 12 MB, and 1 fuel in 67, with Ashilla at
+    /// `f652032`.
     #[test]
     fn a_full_score_fits_the_budget() {
         let half = Limits {
