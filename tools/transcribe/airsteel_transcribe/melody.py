@@ -3,7 +3,8 @@
 
 Basic Pitch says which pitches sound when. It cuts a held note at each turn
 of a vibrato, and may miss that a note was sung twice, so where a note starts
-again is read from the voice's own loudness.
+again is read from the voice's own loudness. Its pitches come in thirds of a
+semitone, so how each note was really sung is measured with YIN.
 """
 
 import contextlib
@@ -15,34 +16,34 @@ from collections import namedtuple
 from pathlib import Path
 
 import numpy as np
-from scipy.signal import find_peaks
+from scipy.signal import butter, find_peaks, sosfilt
 
-from . import Problem, audio, score
+from . import Problem, audio, key, score
 
 HOP = 128  # samples between two looks at the melody, 6 ms
 FRAMES = audio.RATE / HOP  # in a second
 ANOTHER = 0.75  # semitones from what is held to another note; a vibrato has less
 AGAIN_DB = 4  # how far the voice dips between two notes of the same pitch
-SCALES = {"major": (0, 2, 4, 5, 7, 9, 11), "minor": (0, 2, 3, 5, 7, 8, 10)}
-LETTERS = {"c": 0, "d": 2, "e": 4, "f": 5, "g": 7, "a": 9, "b": 11}
+LOWEST = 75  # Hz; under it is the hum of the mains, not a voice
+FAINT = 0.07  # of the loudest note: under it, 23 dB, is the room
+
+# A note outside the scale is meant if it is long, still, and close to its key.
+LONG = 0.3  # seconds
+STILL = 0.35  # semitones of deviation; a vibrato has less
+CLOSE = 0.25  # semitones
 
 Sung = namedtuple("Sung", "start end pitches certainty")  # seconds; MIDI, with fractions
-Note = namedtuple("Note", "step length pitch intensity")
+# `sung` is the pitch before it was put on a key, with the take's tuning corrected.
+Note = namedtuple("Note", "step length pitch intensity sung")
+# `keys` are the likeliest, best first, or the one asked for; `scale`, the one
+# the notes were moved to, if any.
+Take = namedtuple("Take", "notes off keys scale")
 
 
-def parse_key(text):
-    """The pitch classes of `a-minor`, `f#-minor`, `bb-major`."""
-    tonic, _, mode = text.lower().partition("-")
-    if tonic[:1] not in LETTERS or tonic[1:] not in ("", "#", "b") or mode not in SCALES:
-        raise ValueError(f"{text!r} is no key: write a-minor, f#-minor or bb-major")
-    root = LETTERS[tonic[0]] + {"": 0, "#": 1, "b": -1}[tonic[1:]]
-    return {(root + degree) % 12 for degree in SCALES[mode]}
-
-
-def nearest(pitch, key):
-    """The MIDI note closest to `pitch`, among those of the key."""
+def nearest(pitch, classes):
+    """The MIDI note closest to `pitch`, among those pitch classes."""
     around = range(max(0, int(pitch) - 3), min(127, int(pitch) + 4) + 1)
-    return min((n for n in around if n % 12 in key), key=lambda n: abs(n - pitch))
+    return min((n for n in around if n % 12 in classes), key=lambda n: abs(n - pitch))
 
 
 def listen(sound, shortest):
@@ -130,6 +131,28 @@ def held(voice, shortest):
     return notes
 
 
+def sung_again(notes, level, shortest):
+    """The notes, cut also where the voice dips and goes on at about the same
+    pitch."""
+    decibels = 20 * np.log10(np.maximum(level / level.max(), 1e-3))
+    dips, _ = find_peaks(-decibels, prominence=AGAIN_DB)
+    near = shortest * FRAMES
+    spans = [list(note) for note in notes]
+    # A new pitch is noticed a little after its note starts: that was the dip.
+    for one, after in zip(spans, spans[1:]):
+        close = [d for d in dips if abs(d - after[0]) <= 2 * near]
+        if one[1] == after[0] and close:
+            dip = min(close, key=lambda d: abs(d - after[0]))
+            if one[0] + near <= dip <= after[1] - near:
+                one[1] = after[0] = dip
+    pieces = []
+    for start, end, pitch in spans:
+        # A dip at the very start or end is the note's own edge.
+        cuts = [start, *(d for d in dips if start + near <= d <= end - near), end]
+        pieces += [(a, b, pitch) for a, b in zip(cuts, cuts[1:])]
+    return pieces
+
+
 def middle(pitches):
     """The mean of the middle half: no scoop at the start, no fall at the end."""
     inner = np.sort(pitches)[len(pitches) // 4 : len(pitches) - len(pitches) // 4]
@@ -148,43 +171,82 @@ def runs(line):
     return list(zip([0, *edges], [*edges, len(line)]))
 
 
-def transcribe(sound, grid, key=None):
-    """The melody's notes, on the grid, and how far it was out of tune."""
-    shortest = grid.step / 2
-    sung = listen(sound, shortest)
-    if not sung:
-        raise Problem("no notes found: is it hummed, sung or whistled, close to the microphone?")
-    level = audio.loudness(sound, 0.02, HOP)
-    notes = held(one_voice(without_tails(sung, shortest), level, shortest), shortest)
-    off = tuning(notes)
-    key = key or set(range(12))
+def as_sung(sound, notes):
+    """The exact pitch at each moment of each note, by YIN."""
+    import librosa
 
-    decibels = 20 * np.log10(np.maximum(level / level.max(), 1e-3))
-    near = shortest * FRAMES
-    pieces = []
+    exact = librosa.hz_to_midi(
+        librosa.yin(sound, fmin=LOWEST, fmax=2100, sr=audio.RATE, frame_length=2048, hop_length=HOP)
+    )
+    pitches = []
     for start, end, pitch in notes:
-        dips, _ = find_peaks(-decibels[start:end], prominence=AGAIN_DB)
-        # A dip at the very start or end is the note's own edge.
-        cuts = [start, *(start + d for d in dips if near <= d <= end - start - near), end]
-        pieces += [(a, b, nearest(pitch - off, key)) for a, b in zip(cuts, cuts[1:])]
-    if not pieces:
-        raise Problem("only notes shorter than half a step: is --bpm right?")
+        # It may take a note for its octave.
+        apart = (exact[start:end] - pitch + 6) % 12 - 6
+        # Further than this, it is a scoop, or YIN is lost.
+        near = np.abs(apart) < 1
+        pitches.append(pitch + apart[near] if near.mean() >= 0.5 else np.array([pitch]))
+    return pitches
 
-    steps, step_of = grid.place([a / FRAMES for a, _, _ in pieces])
+
+def meant(pitches, seconds, pitch):
+    """Whether a note sung at `pitch` is where the singer wanted it."""
+    quarter = len(pitches) // 4
+    return (
+        seconds >= LONG
+        and np.std(pitches[quarter : len(pitches) - quarter]) <= STILL
+        and abs(pitch - round(pitch)) <= CLOSE
+    )
+
+
+def transcribe(sound, grid, asked=None):
+    """The melody on the grid and in its key: a Take. `asked` is a Key to
+    force, or "free" for plain semitones; without it, the key is found."""
+    shortest = grid.step / 2
+    low_cut = butter(8, LOWEST, "highpass", fs=audio.RATE, output="sos")
+    sound = sosfilt(low_cut, sound).astype(np.float32)
+    level = audio.loudness(sound, 0.02, HOP)
+    voice = one_voice(without_tails(listen(sound, shortest), shortest), level, shortest)
+    notes = sung_again(held(voice, shortest), level, shortest)
+    loud = [float(np.median(level[a:b])) for a, b, _ in notes]
+    notes = [note for note, one in zip(notes, loud) if one >= FAINT * max(loud)]
+    if not notes:
+        raise Problem("no notes found: is it hummed, sung or whistled, close to the microphone?")
+    exact = as_sung(sound, notes)
+    notes = [(a, b, middle(pitches)) for (a, b, _), pitches in zip(notes, exact)]
+    off = tuning(notes)
+    notes = [(a, b, pitch - off) for a, b, pitch in notes]
+
+    if asked == "free":
+        keys, scale = [], None
+    elif asked:
+        keys, scale = [asked], asked
+    else:
+        keys = key.find([pitch for _, _, pitch in notes], [b - a for a, b, _ in notes])
+        scale = keys[0] if keys[0].belief >= key.SURE else None
+
+    pieces = []
+    for (start, end, pitch), pitches in zip(notes, exact):
+        written = nearest(pitch, range(12))
+        # A scale that was asked for has no exceptions.
+        if scale and (asked or not meant(pitches, (end - start) / FRAMES, pitch)):
+            written = nearest(pitch, scale.classes)
+        pieces.append((start, end, written, pitch))
+
+    steps, step_of = grid.place([a / FRAMES for a, *_ in pieces])
     # The middle value: the edges may have some of the note beside it.
-    loud = [float(np.median(level[a:b])) for a, b, _ in pieces]
+    loud = [float(np.median(level[a:b])) for a, b, *_ in pieces]
     placed = {}
-    for (_, b, pitch), step, one in zip(pieces, steps, loud):
+    for (_, b, pitch, as_it_was), step, one in zip(pieces, steps, loud):
         length = max(1, step_of(b / FRAMES) - step)
         intensity = max(1, round(127 * one / max(loud)))
         # Two on the same step: the louder.
         if step not in placed or intensity > placed[step].intensity:
-            placed[step] = Note(step, length, pitch, intensity)
+            placed[step] = Note(step, length, pitch, intensity, as_it_was)
     notes = [placed[step] for step in sorted(placed)]
     notes = [
         n._replace(length=min(n.length, after.step - n.step)) for n, after in zip(notes, notes[1:])
     ] + notes[-1:]
-    return notes, off
+    return Take(notes, off, keys, scale)
 
 
 def patterns(notes, grid):
@@ -217,8 +279,37 @@ def rest(lines, bar, start, end):
         start += length
 
 
-def write(notes, grid, instrument, source):
-    lines = patterns(notes, grid)
-    return score.header(grid, len(lines), source) + score.track(
+def about_the_key(take):
+    """What was found, in a line."""
+    if not take.keys:
+        return "Key: none, plain semitones."
+    if len(take.keys) == 1:
+        return f"Key: {take.scale}, as asked."
+    first, *others = (f"{one} {one.belief:.0%}" for one in take.keys[:3])
+    others = f"then {' and '.join(others)}"
+    if take.scale:
+        return f"Key: {first}, {others}."
+    return f"Key: not sure, so plain semitones. Likeliest: {first}, {others}."
+
+
+def about_the_notes(take, grid):
+    """A line for each note that the scale moved, or that stayed out of it."""
+    lines = []
+    for note in take.notes if take.scale else ():
+        bar, step = divmod(note.step, grid.steps_per_bar)
+        where = f"bar {bar + 1}, step {step + 1}"
+        semitone = nearest(note.sung, range(12))
+        if note.pitch != semitone:
+            cents = round((note.pitch - note.sung) * 100)
+            lines.append(f"Moved: {where}, {semitone} to {note.pitch}, by {cents:+d} cents.")
+        elif note.pitch % 12 not in take.scale.classes:
+            lines.append(f"Kept out of the scale: {where}, {note.pitch}, held and steady.")
+    return lines
+
+
+def write(take, grid, instrument, source):
+    lines = patterns(take.notes, grid)
+    comments = [about_the_key(take), *about_the_notes(take, grid)]
+    return score.header(grid, len(lines), source, comments) + score.track(
         "notes", lines, name="melody", instrument=instrument
     )

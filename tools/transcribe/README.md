@@ -46,12 +46,11 @@ of the score, whatever silence comes before it.
 ## A melody
 
 ```sh
-tools/transcribe/airsteel-transcribe melody ~/voice/melody.wav --bpm 132 --key a-minor --instrument synth -o ~/voice/melody.toml
+tools/transcribe/airsteel-transcribe melody ~/voice/melody.wav --bpm 132 --instrument synth -o ~/voice/melody.toml
 cargo run --release -- play ~/voice/melody.toml
 ```
 
-- `--key` moves each note to the nearest one of the scale: `a-minor`,
-  `f#-minor`, `bb-major`. Without it, to the nearest semitone.
+- The key is found from what you sang: see below. `--key` sets it instead.
 - `--grid 8` for eighths instead of sixteenths: any number of steps in a bar
   of four beats, up to 64.
 - `--instrument` can only be `synth`, the engine's only one that takes notes.
@@ -61,6 +60,32 @@ cargo run --release -- play ~/voice/melody.toml
 "da da da" works better than "mmm": a note sung twice is told from a long one
 by the dip between them. If the whole take is out of tune by the same amount,
 that is corrected.
+
+### The key
+
+It listens to how long you sang each pitch, finds the scale that fits best and
+moves the notes to it. It says which, how sure it is, and the next two:
+
+```
+Key: f-major 88%, then f-major-pentatonic 9% and bb-major 2%.
+Moved: bar 1, step 3, 58 to 57, by -65 cents.
+Kept out of the scale: bar 4, step 9, 63, held and steady.
+```
+
+The same is in the score, as comments, with every note that was moved.
+
+- **Under 70% it doesn't move anything to a scale.** It writes the nearest
+  semitones and says so. A few notes, or a scale whose sixth or seventh was
+  hardly sung, are not enough to tell. If you know which of those it names is
+  right, give it with `--key`.
+- **A note outside the scale stays if you meant it**: held for 0.3 s or more,
+  steady, and within 25 cents of its key.
+- `--key a-minor` forces a scale, and then no note is left out of it.
+  `--key free` asks for plain semitones.
+- The scales: `major`, `minor`, `harmonic-minor`, `dorian`, `phrygian`,
+  `major-pentatonic` and `minor-pentatonic`, on any note: `f#-dorian`,
+  `bb-major`. Some have the same notes, as C major and A minor do, and correct
+  a melody alike: the name comes from the longest note and the last one.
 
 Leave `play` running and transcribe again to the same file: the new take comes
 in at the next bar, whole.
@@ -137,9 +162,11 @@ give it a recording instead.
 - A pattern has 64 bars at most, as in the engine.
 - A take nearly half a semitone out of tune may land on the key beside it:
   that is what the guide's note is for.
-- **It was made with synthetic voices, not real ones.** On random ones, with
-  vibrato, scoops, bad tuning and bad timing, about 9 notes in 10 came out at
-  the right step and pitch, and 9 hits in 10 right in sound, step and strength.
+- A note of a tenth of a second, a sixteenth at 132, is sometimes missed.
+- **It was measured with synthetic voices, not real ones.** On random ones,
+  with vibrato, scoops, bad tuning and bad timing, 95 notes in 100 came out at
+  the right step and pitch, and 93 hits in 100 right in sound, step and
+  strength.
 
 ## Tests
 
@@ -151,6 +178,35 @@ cd tools/transcribe
 They sing sine tones and make noise bursts, and check every note and step.
 With `AIRSTEEL_ENGINE=../../target/release/airsteel-engine` the engine also
 plays each score.
+
+## How the key is found
+
+The open implementations looked at first, on 2026-12-30:
+
+| | Licence | |
+|---|---|---|
+| [music21](https://github.com/cuthbertLab/music21) | BSD-3-Clause | five sets of profiles, compared by correlation; major and minor |
+| [partitura](https://github.com/CPJKU/partitura) | Apache-2.0 | Krumhansl-Kessler's and Temperley's, by correlation; major and minor |
+| [justkeydding](https://github.com/napulen/justkeydding) | MIT | a hidden Markov model over many profiles, Albrecht-Shanahan's too |
+| [libKeyFinder](https://github.com/mixxxdj/libkeyfinder) | GPL-3.0-or-later | for whole recordings of dance music; only its licence was read |
+| [Essentia](https://github.com/MTG/essentia) | AGPL-3.0 | not opened: its licence can't come in |
+
+None finds the modes or the pentatonic scales, so `key.py` is our own code. The
+published numbers are what it takes: Albrecht and Shanahan's from
+justkeydding; the other two, only in the tests, from partitura.
+
+Which profiles do best was tried on 15 old tunes in all seven scales
+(`tests/tunes.py`), in the 12 keys, each tune up to 40 cents off, and each note
+off by a deviation of 15 or 25 cents:
+
+| Profiles | 15 cents | 25 cents |
+|---|---|---|
+| Albrecht-Shanahan | 93% | 89% |
+| Temperley | 80% | 82% |
+| Krumhansl-Kessler | 67% | 66% |
+
+When it was 70% sure or more, as in two takes of three, it was right 98% of the
+time.
 
 ## What it uses
 
