@@ -1,10 +1,10 @@
-# SPDX-License-Identifier: MPL-2.0
+# SPDX-License-Identifier: GPL-3.0-or-later
 [package]
 name = "airsteel-engine"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.96"
-license = "MPL-2.0"
+license = "GPL-3.0-or-later"
 repository = "https://github.com/alton-systems/airsteel"
 description = "The audio engine behind airsteel, a live-coded music package for the ae editor"
 publish = false

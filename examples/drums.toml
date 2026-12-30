@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MPL-2.0
+# SPDX-License-Identifier: GPL-3.0-or-later
 # A drum beat. Play it, change an `x`, save: the change comes in at the
 # next bar.
 tempo = 112

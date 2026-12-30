@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! When each step starts, to the frame, with no drift.
 
 use crate::score::Tempo;

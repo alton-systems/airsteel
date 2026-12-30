@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Turns the sequencer's steps into sound, frame by frame. Everything here
 //! runs in the audio callback: no allocation, no lock, no I/O.
 

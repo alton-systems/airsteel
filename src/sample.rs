@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! WAV files, read whole into memory before anything plays them.
 
 use std::collections::HashMap;

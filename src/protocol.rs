@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! The messages of `airsteel-engine serve` (`docs/protocol.md`): one JSON
 //! object to a line.
 

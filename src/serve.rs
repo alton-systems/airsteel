@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! `airsteel-engine serve`: the protocol on stdin and stdout.
 
 use std::io::{BufReader, Write};

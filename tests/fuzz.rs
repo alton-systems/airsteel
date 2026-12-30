@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! The fuzzer (`docs/fuzzing.md`): random input to the parsers, and random
 //! sessions to the scheduler under a clock of the test's own.
 

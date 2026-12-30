@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! What we ask of PipeWire, which takes ALSA's sound through a bridge. The
 //! bridge offers no call for it: PipeWire reads it from the environment.
 

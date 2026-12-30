@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! A score made ready for the audio callback: samples loaded, pitches
 //! turned into frequencies, nothing left that needs memory or a file.
 

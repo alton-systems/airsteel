@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Nothing the engine does on its own makes the output jump.
 //!
 //! Most of these play a file that holds one value for seconds: any cut in

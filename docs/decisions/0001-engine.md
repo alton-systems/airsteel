@@ -1,6 +1,7 @@
 # 0001 — The engine
 
-2026-12-24. Accepted.
+2026-12-24. Accepted. Decision 2, the licence, and "studied, not copied" are
+replaced by [`0002-licence.md`](0002-licence.md).
 
 ## Context
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! What the documentation shows is what the engine takes.
 
 use airsteel_engine::pipewire::Asked;

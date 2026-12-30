@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! What starts at which frame: position, transport, and the swap of one
 //! score for the next. It makes no sound and reads no real clock, so a
 //! test can drive it as it likes.

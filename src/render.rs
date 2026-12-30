@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! `airsteel-engine render`: a score to a WAV file, with no device and no
 //! clock. The same score always gives the same file.
 
