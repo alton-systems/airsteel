@@ -6,6 +6,7 @@ from unittest import mock
 import numpy as np
 
 from airsteel_transcribe import melody
+from airsteel_transcribe.__main__ import cents
 from airsteel_transcribe.grid import Grid
 from airsteel_transcribe.key import parse
 from airsteel_transcribe.melody import Note, nearest, patterns
@@ -64,6 +65,12 @@ class Melody(Case):
             note = sing([(pitch, 1.7, 0.5)])
             wave[at : at + len(note)] = note
         self.assertEqual(self.notes(wave)[0], "57:2 60:2 64:2 62:2 60:2 57:2 55:2 57:2\n")
+
+
+class Cents(unittest.TestCase):
+    def test_zero_has_no_sign(self):
+        offs = (-0.004, 0.004, 0, -0.29, 0.3)
+        self.assertEqual([cents(off).split()[0] for off in offs], ["0", "0", "0", "-29", "+30"])
 
 
 class Held(Case):
