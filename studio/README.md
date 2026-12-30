@@ -150,9 +150,11 @@ Measured as in 0005, on the same laptop (1920x1080 at 144 Hz, i3, X11), with
 - A key to the frame handed over: 6.2 / 7.4 / 7.8 ms, over the 61 keys of 120
   that GPUI counted. It isn't the time to the screen, and in 0005 the window was
   at rest when a key came, so the two don't compare.
-- CPU while playing: 6 to 8% of a core, since it draws only when a step starts;
-  milestone 1 measured 4.7%. In the table it draws at every refresh, and that
-  takes 40 to 50%.
+- CPU while playing: 4.7% of a core, since it draws only when a step starts. That
+  is the median of 11 runs, from 4.0 to 5.9%, and milestone 1, run by turns with
+  it, has the same median. One run says little: with other cores busy it was 2%,
+  most likely because the processor's clock goes up. In the table it draws at
+  every refresh, and that takes 40 to 50%.
 - Memory (PSS): 132 MB, without the engine; the spike had 112.
 - Start: about 120 ms, with its files already in memory.
 
