@@ -66,6 +66,9 @@ latency the device reported.
 To write a score with your voice, humming a melody or beatboxing, there is a
 prototype in [`tools/transcribe/`](tools/transcribe/README.md).
 
+To change the timbre of what you sing, there is
+[`tools/voice/`](tools/voice/README.md).
+
 ### Latency
 
 `play` and `serve` ask the device for 256 frames at a time: enough for a

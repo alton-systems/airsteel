@@ -60,6 +60,22 @@ jobs:
           AIRSTEEL_ENGINE: ${{ github.workspace }}/target/debug/airsteel-engine
           AIRSTEEL_FRONT: ${{ github.workspace }}/target/debug/airsteel
 
+  # tools/voice, but for the conversion itself: its models are 3 GB.
+  voice:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: its own Python
+        working-directory: tools/voice
+        run: |
+          pipx install uv
+          uv venv --python 3.12
+          uv pip sync requirements.txt
+      - run: .venv/bin/python -m unittest
+        working-directory: tools/voice
+
   # The rust-version of Cargo.toml.
   msrv:
     runs-on: ubuntu-latest
