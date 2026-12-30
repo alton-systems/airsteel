@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the documentation shows is what the engine takes.
 
+mod common;
+
 use airsteel_engine::pipewire::Asked;
 use airsteel_engine::protocol::{Reply, Request};
-use airsteel_engine::score::Score;
+use common::{Rig, wav};
 
 /// The code blocks of a language, in order.
 fn blocks<'a>(text: &'a str, language: &str) -> Vec<&'a str> {
@@ -14,19 +16,72 @@ fn blocks<'a>(text: &'a str, language: &str) -> Vec<&'a str> {
         .collect()
 }
 
-#[test]
-fn the_scores_in_the_docs_are_good() {
-    let docs = blocks(include_str!("../docs/score.md"), "toml\n");
-    let [full, track] = docs[..] else {
-        panic!("two examples in docs/score.md")
+/// Plays a score, and it must be heard.
+fn renders(score: &str) {
+    println!("{score}");
+    // An example with tracks alone needs a bar to be in.
+    let score = if score.contains("tempo =") {
+        score.to_owned()
+    } else {
+        format!("tempo = 100\nsteps_per_bar = 16\n{score}")
     };
-    assert_eq!(Score::from_toml(full).unwrap().tracks.len(), 4);
-    Score::from_toml(&format!("tempo = 100\nsteps_per_bar = 16\n{track}")).unwrap();
-    for score in blocks(include_str!("../README.md"), "toml\n") {
-        Score::from_toml(score).unwrap();
+    let mut rig = Rig::new(48_000);
+    rig.load(&score);
+    rig.controller.play().unwrap();
+    rig.run(48_000 * 6, 256);
+    let loudest = rig.out.as_flattened().iter().fold(0.0, |a: f32, s| {
+        assert!(s.is_finite());
+        a.max(s.abs())
+    });
+    assert!(loudest > 0.05, "nothing to hear: {loudest}");
+}
+
+const SCORE_DOC: &str = include_str!("../docs/score.md");
+
+#[test]
+fn every_score_in_the_docs_plays() {
+    // What the examples call a recording.
+    wav("clap.wav", 48_000, &[0.5; 2_000]);
+    let docs = blocks(SCORE_DOC, "toml\n");
+    assert!(docs.len() >= 3);
+    for score in docs {
+        renders(score);
     }
-    Score::from_toml(include_str!("../examples/drums.toml")).unwrap();
-    Score::from_toml(include_str!("../examples/bass.toml")).unwrap();
+    for score in blocks(include_str!("../README.md"), "toml\n") {
+        renders(score);
+    }
+}
+
+#[test]
+fn every_example_plays() {
+    let examples = concat!(env!("CARGO_MANIFEST_DIR"), "/examples");
+    for file in std::fs::read_dir(examples).unwrap() {
+        renders(&std::fs::read_to_string(file.unwrap().path()).unwrap());
+    }
+}
+
+/// Each field is in an example, and so was played by the test above.
+#[test]
+fn every_field_has_an_example() {
+    let examples = blocks(SCORE_DOC, "toml\n").concat();
+    let raw = include_str!("../src/score.rs");
+    let fields = ["struct RawScore {", "struct RawTrack {"].map(|name| {
+        let from = &raw[raw.find(name).unwrap() + name.len()..];
+        &from[..from.find('}').unwrap()]
+    });
+    let mut count = 0;
+    for field in fields.concat().lines().filter_map(|l| l.split_once(": ")) {
+        let name = field.0.trim();
+        let shown = match name {
+            "tracks" => examples.contains("[[track]]"),
+            _ => examples
+                .lines()
+                .any(|l| l.starts_with(&format!("{name} = "))),
+        };
+        assert!(shown, "no example of `{name}` in docs/score.md");
+        count += 1;
+    }
+    assert!(count >= 16, "only {count} fields found");
 }
 
 #[test]

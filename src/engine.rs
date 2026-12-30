@@ -107,7 +107,7 @@ impl Engine {
         let tracks = self.sequencer.program().map_or(&[][..], |p| &p.tracks);
         for (track, playing) in tracks.iter().enumerate() {
             for note in playing.notes_at(start.steps_since_start) {
-                let gains = [playing.left, playing.right];
+                let gains = [playing.left, playing.right].map(|gain| gain * note.intensity);
                 self.voices
                     .start(&playing.sound, note.pitch, note.length, gains);
                 watch(Happening::Note {

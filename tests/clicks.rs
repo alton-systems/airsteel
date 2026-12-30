@@ -17,7 +17,7 @@ fn held(name: &str, frames: usize) -> String {
     let rests = ". ".repeat(4 * 16 - 1);
     format!(
         "tempo = 120\nsteps_per_bar = 4\n[[track]]\ninstrument = \"sample\"\n\
-         file = \"{file}\"\ngain = 1\nsteps = \"x {rests}\""
+         file = \"{file}\"\ngain = 1\nsteps = \"X {rests}\""
     )
 }
 
