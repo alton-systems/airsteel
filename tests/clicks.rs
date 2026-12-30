@@ -156,3 +156,22 @@ fn a_driven_note_does_not_click() {
         assert!(driven < clean * 1.5, "{driven} at {drive}, not {clean}");
     }
 }
+
+#[test]
+fn a_dip_does_not_click() {
+    // Also when it starts before the last one is over, and through a swap.
+    let score = |file: &str| {
+        held(file, 10 * RATE as usize)
+            + "\nname = \"held\"\nduck = \"kick\"\nduck_amount = 1\nduck_release = 0.7\n\
+               [[track]]\nname = \"kick\"\ninstrument = \"kick\"\ngain = 0\nsteps = \"XX.X\""
+    };
+    let mut rig = Rig::new(RATE);
+    rig.load(&score("held-duck.wav"));
+    rig.controller.play().unwrap();
+    rig.run(RATE as usize * 5 / 2, 256);
+    rig.load("tempo = 120\nsteps_per_bar = 4");
+    rig.run(RATE as usize * 3, 256);
+    assert_eq!(rig.swaps().len(), 1);
+    let jump = rig.biggest_jump(1..rig.out.len());
+    assert!(jump < THRESHOLD, "a jump of {jump}");
+}

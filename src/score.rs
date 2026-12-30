@@ -87,10 +87,22 @@ pub struct Track {
     pub swing: Swing,
     /// How hard it is pushed into distortion; 0 is clean.
     pub drive: f32,
+    pub duck: Option<Duck>,
     /// How many steps before the pattern repeats: whole bars.
     pub pattern_steps: u32,
     /// In order of `step`.
     pub notes: Vec<Note>,
+}
+
+/// Makes room for another track each time that one hits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Duck {
+    /// The other's place in the score.
+    pub by: usize,
+    /// How much of the loudness goes: 1 is all of it.
+    pub amount: f32,
+    /// How many seconds it takes to come back.
+    pub release: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -164,6 +176,9 @@ struct RawTrack {
     pan: Option<f64>,
     swing: Option<f64>,
     drive: Option<f64>,
+    duck: Option<String>,
+    duck_amount: Option<f64>,
+    duck_release: Option<f64>,
     steps: Option<String>,
     notes: Option<String>,
     wave: Option<Wave>,
@@ -228,6 +243,7 @@ impl RawScore {
                 self.tracks.len()
             ));
         }
+        let names: Vec<Option<String>> = self.tracks.iter().map(|t| t.name.clone()).collect();
         let tracks = self
             .tracks
             .into_iter()
@@ -237,7 +253,7 @@ impl RawScore {
                     Some(name) => format!("track {} ({name})", i + 1),
                     None => format!("track {}", i + 1),
                 };
-                raw.check(steps_per_bar, swing)
+                raw.check(steps_per_bar, swing, i, &names)
                     .map_err(|e| format!("{label}: {e}"))
             })
             .collect::<Result<_, _>>()?;
@@ -251,7 +267,14 @@ impl RawScore {
 }
 
 impl RawTrack {
-    fn check(self, steps_per_bar: u32, swing: Swing) -> Result<Track, String> {
+    /// `index` is its place among the tracks, and `names` what all are called.
+    fn check(
+        self,
+        steps_per_bar: u32,
+        swing: Swing,
+        index: usize,
+        names: &[Option<String>],
+    ) -> Result<Track, String> {
         let is_synth = self.instrument == RawInstrument::Synth;
         // A field that does nothing here is a mistake worth telling.
         for (name, given, belongs) in [
@@ -285,6 +308,18 @@ impl RawTrack {
                 self.pitch_time.is_some(),
                 "pitch_drop",
                 self.pitch_drop.is_some(),
+            ),
+            (
+                "duck_amount",
+                self.duck_amount.is_some(),
+                "duck",
+                self.duck.is_some(),
+            ),
+            (
+                "duck_release",
+                self.duck_release.is_some(),
+                "duck",
+                self.duck.is_some(),
             ),
         ] {
             if given && !there {
@@ -321,6 +356,14 @@ impl RawTrack {
         let seconds = |name: &str, value: Option<f64>, default: f64| {
             within(name, value.unwrap_or(default), 0.0, MAX_ENVELOPE_SECONDS)
         };
+        let duck = match &self.duck {
+            Some(name) => Some(Duck {
+                by: find_other(name, index, names)?,
+                amount: within("duck_amount", self.duck_amount.unwrap_or(0.7), 0.0, 1.0)?,
+                release: seconds("duck_release", self.duck_release, 0.2)?,
+            }),
+            None => None,
+        };
         let instrument = match self.instrument {
             RawInstrument::Synth => Instrument::Synth(Synth {
                 wave: self.wave.unwrap_or(Wave::Saw),
@@ -355,9 +398,21 @@ impl RawTrack {
             pan: within("pan", self.pan.unwrap_or(0.0), -1.0, 1.0)?,
             swing: self.swing.map_or(Ok(swing), Swing::from_percent)?,
             drive: within("drive", self.drive.unwrap_or(0.0), 0.0, MAX_DRIVE)?,
+            duck,
             pattern_steps,
             notes,
         })
+    }
+}
+
+/// The one track with this name, other than track `index` itself.
+fn find_other(name: &str, index: usize, names: &[Option<String>]) -> Result<usize, String> {
+    let mut called = (0..names.len()).filter(|i| names[*i].as_deref() == Some(name));
+    match (called.next(), called.next()) {
+        (Some(other), None) if other == index => Err("a track can't duck itself".into()),
+        (Some(other), None) => Ok(other),
+        (Some(_), Some(_)) => Err(format!("`duck`: two tracks are called {name:?}")),
+        (None, _) => Err(format!("`duck`: no track is called {name:?}")),
     }
 }
 
@@ -553,6 +608,37 @@ mod tests {
                 "tempo = 120\nsteps_per_bar = 2\n[[track]]\ninstrument = \"synth\"\n{lines}"
             ));
             assert!(e.contains(says), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_duck_names_one_other_track() {
+        let score = |duck: &str| {
+            let hat = |name: &str| {
+                format!("[[track]]\nname = \"{name}\"\ninstrument = \"hat\"\nsteps = \"x\"\n")
+            };
+            Score::from_toml(&format!(
+                "tempo = 120\nsteps_per_bar = 1\n{}{}{}{}{duck}",
+                hat("two"),
+                hat("two"),
+                hat("bass"),
+                hat("kick"),
+            ))
+        };
+        // The last track is the one that ducks.
+        let ducked = score("duck = \"bass\"\nduck_amount = 0.5").unwrap();
+        let duck = ducked.tracks[3].duck.unwrap();
+        assert_eq!((duck.by, duck.amount, duck.release), (2, 0.5, 0.2));
+        for (lines, says) in [
+            ("duck = \"two\"", "two tracks"),
+            ("duck = \"kick\"", "itself"),
+            ("duck = \"tuba\"", "no track"),
+            ("duck_amount = 0.5", "without `duck`"),
+            ("duck_release = 0.5", "without `duck`"),
+            ("duck = \"bass\"\nduck_amount = 1.1", "duck_amount"),
+        ] {
+            let e = score(lines).unwrap_err();
+            assert!(e.contains(says) && e.contains("track 4"), "{e}");
         }
     }
 

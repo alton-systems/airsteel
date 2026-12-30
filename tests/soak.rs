@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 /// `variant` makes one score differ from the next.
 fn silent_score(variant: u64) -> Value {
     let mut tracks = vec![json!({
-        "instrument": "hat", "gain": 0, "steps": "xxxxxxxxxxxxxxxx"
+        "name": "hat", "instrument": "hat", "gain": 0, "steps": "xxxxxxxxxxxxxxxx"
     })];
     for low in [36, 48, 60, 72, 84, 96] {
         let chord = |intervals: [u32; 5]| intervals.map(|i| (low + i).to_string()).join("+");
@@ -35,7 +35,8 @@ fn silent_score(variant: u64) -> Value {
             chord([0, 4, 7, 11, 14])
         );
         tracks.push(json!({
-            "instrument": "synth", "gain": 0, "release": 0.5, "notes": notes
+            "instrument": "synth", "gain": 0, "release": 0.5, "notes": notes,
+            "drive": 10, "pitch_drop": 24, "pitch_time": 1, "duck": "hat", "swing": 60
         }));
     }
     json!({ "tempo": 150 + variant % 50, "steps_per_bar": 16, "track": tracks })

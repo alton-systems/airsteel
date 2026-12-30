@@ -16,7 +16,7 @@ use fundsp::prelude::{
 use crate::clock::StepTime;
 use crate::program::{ProgramTrack, Sound};
 use crate::sample::Sample;
-use crate::score::{Adsr, Note, Swing, Synth, Wave};
+use crate::score::{Adsr, Duck, MAX_TRACKS, Note, Swing, Synth, Wave};
 
 pub const VOICES: usize = 64;
 
@@ -24,6 +24,8 @@ pub const VOICES: usize = 64;
 const STOP_SECONDS: f32 = 0.010;
 /// How fast the step left by a voice cut short dies away.
 const RESIDUE_SECONDS: f32 = 0.003;
+/// How long a ducked track takes to get out of the way.
+const DUCK_SECONDS: f32 = 0.002;
 /// The shortest attack and release: shorter ones click.
 const MIN_RAMP_SECONDS: f32 = 0.001;
 
@@ -34,6 +36,9 @@ pub struct VoicePool {
     sample_rate: f32,
     voices: Box<[Voice]>,
     started: u64,
+    /// One for each track. A voice takes a copy along, to finish on its own
+    /// if another score comes in.
+    dips: [Dip; MAX_TRACKS],
     /// A voice cut short leaves its last value here, and it fades out: the
     /// output never jumps.
     residue: [f32; 2],
@@ -47,6 +52,7 @@ impl VoicePool {
             sample_rate,
             voices: (0..VOICES).map(|_| Voice::new(sample_rate)).collect(),
             started: 0,
+            dips: [Dip::default(); MAX_TRACKS],
             residue: [0.0; 2],
             residue_decay: (-1.0 / (RESIDUE_SECONDS * sample_rate)).exp(),
         }
@@ -58,9 +64,20 @@ impl VoicePool {
 
     /// Another score's tracks: the voices that sound are no longer theirs,
     /// and just finish.
-    pub fn new_program(&mut self) {
+    pub fn new_program(&mut self, tracks: &[ProgramTrack]) {
         for voice in &mut self.voices {
             voice.track = None;
+        }
+        for (dip, track) in self.dips.iter_mut().zip(tracks) {
+            *dip = Dip::new(track.duck, self.sample_rate);
+        }
+    }
+
+    /// The track that `track` makes room for has hit.
+    pub fn duck(&mut self, track: usize) {
+        self.dips[track].falling = true;
+        for voice in self.voices.iter_mut().filter(|v| v.track == Some(track)) {
+            voice.dip.falling = true;
         }
     }
 
@@ -71,8 +88,9 @@ impl VoicePool {
         }
     }
 
-    /// `track` is its number in the score.
-    pub fn start(&mut self, track: usize, playing: &ProgramTrack, note: &Note) {
+    /// `track` is its place in the score. False if the note was only slid
+    /// into, which is no hit.
+    pub fn start(&mut self, track: usize, playing: &ProgramTrack, note: &Note) -> bool {
         // A mono track goes on with the voice it has.
         let own = |v: &Voice| v.is_sounding() && !v.stopping && v.track == Some(track);
         let own = match &playing.sound {
@@ -86,7 +104,7 @@ impl VoicePool {
             && !self.voices[own].is_released()
         {
             self.voices[own].slide(note, glide, self.sample_rate);
-            return;
+            return false;
         }
         // Another track takes a free voice, or else the one least missed: on
         // its way out already, and the oldest of those.
@@ -98,7 +116,7 @@ impl VoicePool {
                 .min_by_key(|v| (v.is_sounding(), !v.stopping, !v.is_released(), v.age)),
         };
         let Some(voice) = voice else {
-            return;
+            return false;
         };
         if voice.is_sounding() {
             for (residue, last) in self.residue.iter_mut().zip(voice.last) {
@@ -108,7 +126,9 @@ impl VoicePool {
         self.started += 1;
         voice.start(playing, note, self.sample_rate);
         voice.track = Some(track);
+        voice.dip = self.dips[track];
         voice.age = self.started;
+        true
     }
 
     /// Everything fades out, quickly.
@@ -130,6 +150,9 @@ impl VoicePool {
                 };
                 sum[0] += voice.last[0];
                 sum[1] += voice.last[1];
+            }
+            for dip in &mut self.dips {
+                dip.next();
             }
             for (sample, residue) in frame.iter_mut().zip(&mut self.residue) {
                 *sample += *residue;
@@ -167,6 +190,7 @@ struct Voice {
     gains: [f32; 2],
     intensity: Line,
     drive: Drive,
+    dip: Dip,
     /// A synth's pitch, as a MIDI number, and what is left of its drop.
     pitch: Line,
     drop: Line,
@@ -220,6 +244,7 @@ impl Voice {
             gains: [0.0; 2],
             intensity: Line::default(),
             drive: Drive::new(0.0),
+            dip: Dip::default(),
             pitch: Line::default(),
             drop: Line::default(),
             semitones: f32::NAN,
@@ -349,7 +374,7 @@ impl Voice {
             return None;
         };
         let [left, right] = [left, right].map(|sample| self.drive.shape(sample));
-        let level = self.intensity.next() * self.fade;
+        let level = self.intensity.next() * self.dip.next() * self.fade;
         self.last = [left * self.gains[0] * level, right * self.gains[1] * level];
         if self.stopping {
             self.fade -= self.fade_per_frame;
@@ -398,6 +423,56 @@ impl Voice {
             }
         };
         Some([mono, mono])
+    }
+}
+
+/// How a track makes room for another: down at once, and slowly back.
+#[derive(Debug, Clone, Copy)]
+struct Dip {
+    level: f32,
+    lowest: f32,
+    falling: bool,
+    /// Change per frame.
+    down: f32,
+    up: f32,
+}
+
+impl Default for Dip {
+    /// Of a track that makes room for none.
+    fn default() -> Self {
+        Self {
+            level: 1.0,
+            lowest: 1.0,
+            falling: false,
+            down: 0.0,
+            up: 0.0,
+        }
+    }
+}
+
+impl Dip {
+    fn new(duck: Option<Duck>, sample_rate: f32) -> Self {
+        let Some(duck) = duck else {
+            return Self::default();
+        };
+        let per_frame =
+            |seconds: f32| duck.amount / (seconds.max(DUCK_SECONDS) * sample_rate).max(1.0);
+        Self {
+            lowest: 1.0 - duck.amount,
+            down: per_frame(DUCK_SECONDS),
+            up: per_frame(duck.release),
+            ..Self::default()
+        }
+    }
+
+    fn next(&mut self) -> f32 {
+        if self.falling {
+            self.level = (self.level - self.down).max(self.lowest);
+            self.falling = self.level > self.lowest;
+        } else {
+            self.level = (self.level + self.up).min(1.0);
+        }
+        self.level
     }
 }
 
