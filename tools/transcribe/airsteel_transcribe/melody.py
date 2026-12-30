@@ -16,28 +16,31 @@ from collections import namedtuple
 from pathlib import Path
 
 import numpy as np
-from scipy.signal import butter, find_peaks, sosfilt
+from scipy.signal import find_peaks
 
-from . import Problem, audio, key, score
+from . import Problem, audio, clean, events, key, score
 
 HOP = 128  # samples between two looks at the melody, 6 ms
 FRAMES = audio.RATE / HOP  # in a second
 ANOTHER = 0.75  # semitones from what is held to another note; a vibrato has less
 AGAIN_DB = 4  # how far the voice dips between two notes of the same pitch
-LOWEST = 75  # Hz; under it is the hum of the mains, not a voice
 FAINT = 0.07  # of the loudest note: under it, 23 dB, is the room
 
 # A note outside the scale is meant if it is long, still, and close to its key.
 LONG = 0.3  # seconds
 STILL = 0.35  # semitones of deviation; a vibrato has less
 CLOSE = 0.25  # semitones
+FAR = 7  # semitones over or under the range where the take spends its time
 
 Sung = namedtuple("Sung", "start end pitches certainty")  # seconds; MIDI, with fractions
 # `sung` is the pitch before it was put on a key, with the take's tuning corrected.
 Note = namedtuple("Note", "step length pitch intensity sung")
 # `keys` are the likeliest, best first, or the one asked for; `scale`, the one
 # the notes were moved to, if any.
-Take = namedtuple("Take", "notes off keys scale")
+Take = namedtuple("Take", "notes off keys scale report")
+# Notes as (start, end, pitch), in frames; the pitch at each moment of each; the
+# level at each frame; and what was cleaned and ignored, in lines.
+Heard = namedtuple("Heard", "notes exact level report")
 
 
 def nearest(pitch, classes):
@@ -137,14 +140,19 @@ def sung_again(notes, level, shortest):
     decibels = 20 * np.log10(np.maximum(level / level.max(), 1e-3))
     dips, _ = find_peaks(-decibels, prominence=AGAIN_DB)
     near = shortest * FRAMES
-    spans = [list(note) for note in notes]
     # A new pitch is noticed a little after its note starts: that was the dip.
-    for one, after in zip(spans, spans[1:]):
-        close = [d for d in dips if abs(d - after[0]) <= 2 * near]
-        if one[1] == after[0] and close:
-            dip = min(close, key=lambda d: abs(d - after[0]))
-            if one[0] + near <= dip <= after[1] - near:
-                one[1] = after[0] = dip
+    spans = []
+    for start, end, pitch in notes:
+        if spans and spans[-1][1] == start:
+            before = spans[-1]
+            close = [d for d in dips if -2 * near <= d - start <= near / 2]
+            dip = min(close, key=lambda d: level[d], default=start)
+            if dip - before[0] >= near and end - dip >= near:
+                before[1] = start = dip
+            elif abs(dip - before[0]) < near / 2 and start - before[0] < 1.5 * near:
+                # All of the one before was this one, not yet at its pitch.
+                start = spans.pop()[0]
+        spans.append([start, end, pitch])
     pieces = []
     for start, end, pitch in spans:
         # A dip at the very start or end is the note's own edge.
@@ -176,7 +184,9 @@ def as_sung(sound, notes):
     import librosa
 
     exact = librosa.hz_to_midi(
-        librosa.yin(sound, fmin=LOWEST, fmax=2100, sr=audio.RATE, frame_length=2048, hop_length=HOP)
+        librosa.yin(
+            sound, fmin=clean.LOWEST, fmax=2100, sr=audio.RATE, frame_length=2048, hop_length=HOP
+        )
     )
     pitches = []
     for start, end, pitch in notes:
@@ -198,21 +208,74 @@ def meant(pitches, seconds, pitch):
     )
 
 
+def outsiders(notes, loud):
+    """Which notes are too far from the rest of the take to belong to it:
+    unless they are long and loud, they are a squeak, or not the singer."""
+    pitches = np.array([pitch for _, _, pitch in notes])
+    lengths = np.array([end - start for start, end, _ in notes])
+    order = np.argsort(pitches)
+    share = np.cumsum(lengths[order]) / lengths.sum()
+    low, high = pitches[order][np.searchsorted(share, (0.1, 0.9))]
+    far = (pitches < low - FAR) | (pitches > high + FAR)
+    strong = (lengths >= LONG * FRAMES) & (np.array(loud) >= np.median(loud))
+    return far & ~strong
+
+
+def covers(start, end, note):
+    """Whether most of a note is under a sound from `start` to `end`, in
+    seconds, which are known to a quarter of a second."""
+    a, b, _ = note
+    under = min(b / FRAMES, end + 0.2) - max(a / FRAMES, start - 0.2)
+    return under > 0.6 * (b - a) / FRAMES
+
+
+def hear(sound, shortest):
+    """The notes sung in a recording: Heard."""
+    raw = sound
+    others = events.find(sound)
+    sound = clean.low_cut(sound)
+    # What cleaning takes from a note looks like a dip, so those are looked for
+    # in the sound as it was.
+    before = audio.loudness(sound, 0.02, HOP)
+    quiet = clean.quiet_stretches(sound)
+    sound, report = clean.clean(sound, quiet)
+    level = audio.loudness(sound, 0.02, HOP)
+    voice = one_voice(without_tails(listen(sound, shortest), shortest), level, shortest)
+    notes = [
+        note
+        for note in sung_again(held(voice, shortest), before, shortest)
+        if not any(covers(start, end, note) for _, start, end in others)
+    ]
+    spans = [(a / FRAMES, b / FRAMES) for a, b, _ in notes]
+    dogs = events.barks(raw, spans)
+    others += [("bark", *span) for span, dog in zip(spans, dogs) if dog]
+    notes = [note for note, dog in zip(notes, dogs) if not dog]
+
+    loud = [float(np.median(level[a:b])) for a, b, _ in notes]
+    # Louder than the room by 6 dB too, where the room was heard by itself.
+    room = [level[a // HOP : b // HOP] for a, b in quiet]
+    least = max(FAINT * max(loud, default=0), 2 * np.median(np.concatenate(room)) if room else 0)
+    notes = [note for note, one in zip(notes, loud) if one >= least]
+    if not notes:
+        raise Problem("no notes found: is it hummed, sung or whistled, close to the microphone?")
+    loud = [float(np.median(level[a:b])) for a, b, _ in notes]
+    far = outsiders(notes, loud)
+    others += [("far note", a / FRAMES, 0) for (a, *_), o in zip(notes, far) if o]
+    notes = [note for note, o in zip(notes, far) if not o]
+
+    others.sort(key=lambda other: other[1])
+    for what in dict.fromkeys(what for what, *_ in others):
+        times = [f"{start:.1f} s" for one, start, _ in others if one == what]
+        report.append(f"Ignored {len(times)} {what}{'s' * (len(times) > 1)}: {', '.join(times)}.")
+    exact = as_sung(sound, notes)
+    notes = [(a, b, middle(pitches)) for (a, b, _), pitches in zip(notes, exact)]
+    return Heard(notes, exact, level, report)
+
+
 def transcribe(sound, grid, asked=None):
     """The melody on the grid and in its key: a Take. `asked` is a Key to
     force, or "free" for plain semitones; without it, the key is found."""
-    shortest = grid.step / 2
-    low_cut = butter(8, LOWEST, "highpass", fs=audio.RATE, output="sos")
-    sound = sosfilt(low_cut, sound).astype(np.float32)
-    level = audio.loudness(sound, 0.02, HOP)
-    voice = one_voice(without_tails(listen(sound, shortest), shortest), level, shortest)
-    notes = sung_again(held(voice, shortest), level, shortest)
-    loud = [float(np.median(level[a:b])) for a, b, _ in notes]
-    notes = [note for note, one in zip(notes, loud) if one >= FAINT * max(loud)]
-    if not notes:
-        raise Problem("no notes found: is it hummed, sung or whistled, close to the microphone?")
-    exact = as_sung(sound, notes)
-    notes = [(a, b, middle(pitches)) for (a, b, _), pitches in zip(notes, exact)]
+    notes, exact, level, report = hear(sound, grid.step / 2)
     off = tuning(notes)
     notes = [(a, b, pitch - off) for a, b, pitch in notes]
 
@@ -246,7 +309,7 @@ def transcribe(sound, grid, asked=None):
     notes = [
         n._replace(length=min(n.length, after.step - n.step)) for n, after in zip(notes, notes[1:])
     ] + notes[-1:]
-    return Take(notes, off, keys, scale)
+    return Take(notes, off, keys, scale, report)
 
 
 def patterns(notes, grid):
@@ -309,7 +372,7 @@ def about_the_notes(take, grid):
 
 def write(take, grid, instrument, source):
     lines = patterns(take.notes, grid)
-    comments = [about_the_key(take), *about_the_notes(take, grid)]
+    comments = [*take.report, about_the_key(take), *about_the_notes(take, grid)]
     return score.header(grid, len(lines), source, comments) + score.track(
         "notes", lines, name="melody", instrument=instrument
     )

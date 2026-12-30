@@ -25,6 +25,7 @@ SCALES = {
     "harmonic-minor": (0, 2, 3, 5, 7, 8, 11),
     "dorian": (0, 2, 3, 5, 7, 9, 10),
     "phrygian": (0, 1, 3, 5, 7, 8, 10),
+    "phrygian-dominant": (0, 1, 4, 5, 7, 8, 10),
     "major-pentatonic": (0, 2, 4, 7, 9),
     "minor-pentatonic": (0, 3, 5, 7, 10),
 }
@@ -67,9 +68,10 @@ def profiles(major=MAJOR, minor=MINOR):
     # The minor one mixes both sevenths. The scale's own gets the larger part.
     minor[10], minor[11] = max(minor[10:]), min(minor[10:])
 
-    def exchange(one, other):
-        changed = list(minor)
-        changed[one], changed[other] = minor[other], minor[one]
+    def exchange(base, *pairs):
+        changed = list(base)
+        for one, other in pairs:
+            changed[one], changed[other] = base[other], base[one]
         return changed
 
     def only(base, scale):
@@ -79,9 +81,10 @@ def profiles(major=MAJOR, minor=MINOR):
     of = {
         "major": major,
         "minor": minor,
-        "harmonic-minor": exchange(10, 11),
-        "dorian": exchange(8, 9),
-        "phrygian": exchange(1, 2),
+        "harmonic-minor": exchange(minor, (10, 11)),
+        "dorian": exchange(minor, (8, 9)),
+        "phrygian": exchange(minor, (1, 2)),
+        "phrygian-dominant": exchange(major, (1, 2), (8, 9), (10, 11)),
         "major-pentatonic": only(major, "major-pentatonic"),
         "minor-pentatonic": only(minor, "minor-pentatonic"),
     }
