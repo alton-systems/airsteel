@@ -1,0 +1,7 @@
+# What `convert`, `compare` and `invent` use besides. requirements-convert.txt is
+# made from this: see README.md.
+-r requirements.in
+torch
+torchaudio
+# The one that MOSS-VoiceGenerator's own code is written for.
+transformers==5.0.0
