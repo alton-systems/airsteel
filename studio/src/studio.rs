@@ -200,9 +200,13 @@ impl Studio {
 
     fn typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.text(cx);
-        self.unsaved = *text != *self.saved;
+        let unsaved = *text != *self.saved;
         self.warned = false;
-        self.set_title(window);
+        // Not at every key: on X11 it waits for the server's answer.
+        if unsaved != self.unsaved {
+            self.unsaved = unsaved;
+            self.set_title(window);
+        }
         self.colour_text(&text, cx);
         self.read(text.to_string(), false, window, cx);
         cx.notify();

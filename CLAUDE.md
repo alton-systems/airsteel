@@ -24,6 +24,7 @@ src/realtime.rs   # real-time priority for the audio thread
 src/pipewire.rs   # what we ask of PipeWire, and the sound card's rate
 src/protocol.rs, serve.rs, play.rs, render.rs, main.rs   # the interface
 front/            # the crate `airsteel`: .airs scores, in Ashilla, to what the engine plays
+studio/           # the studio, a window for a score, in GPUI; a workspace of its own
 tools/transcribe/ # a voice recording to a score; Python, apart from the engine
 ```
 
@@ -51,7 +52,10 @@ Whatever `Callback::fill` reaches (`link`, `engine`, `sequencer`,
   -- -D warnings`, `cargo test --workspace`. With a new dependency, `cargo deny
   --workspace check` too.
   After a change to the callback or the device, `tests/soak.rs` by hand.
-  For `tools/transcribe/`, its own tests (its `README.md`).
+  For `tools/transcribe/`, its own tests (its `README.md`). For `studio/`, the
+  same `cargo` commands inside it: it isn't in this workspace.
+- `studio/`'s tests never open a window. To try the real one with keys and a
+  mouse, use a separate X server (its `README.md`), never the desktop.
 - Only code compatible with GPL-3.0-or-later comes in, as a dependency
   (`deny.toml` has the list) or ported. Never GPL-2.0-only, nor AGPL, as
   Strudel is. GPL-3.0-only is case by case: a dependency is an exception in
