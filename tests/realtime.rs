@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Real-time priority, asked for one thread by another.
 
 use std::sync::mpsc::channel;

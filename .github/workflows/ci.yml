@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MPL-2.0
+# SPDX-License-Identifier: GPL-3.0-or-later
 name: CI
 
 on:
@@ -54,7 +54,7 @@ jobs:
       - name: every source file says its licence
         run: |
           missing=$(git ls-files '*.rs' '*.toml' '*.yml' |
-            xargs grep -L 'SPDX-License-Identifier: MPL-2.0' || true)
+            xargs grep -L 'SPDX-License-Identifier: GPL-3.0-or-later' || true)
           test -z "$missing" || { echo "No SPDX line: $missing"; exit 1; }
 
   # Apart, so that a new advisory is a red job of its own.

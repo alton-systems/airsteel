@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Plays on the real device for minutes, with every core busy, and tells
 //! how often the sound was late. By hand only, in a release build:
 //!

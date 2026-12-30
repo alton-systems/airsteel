@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! The audio engine behind airsteel. `docs/decisions/0001-engine.md` says
 //! why it is as it is.
 

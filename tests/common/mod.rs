@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! What the tests share: an engine run through its real queues and its
 //! real callback, with a log of what started when.
 #![allow(dead_code)]

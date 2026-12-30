@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Real-time priority for the audio thread: the system runs it before
 //! everything ordinary, so a busy machine doesn't make the sound late.
 //!

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MPL-2.0
+# SPDX-License-Identifier: GPL-3.0-or-later
 # A bass line in A minor, with drums and soft chords over it.
 tempo = 104
 steps_per_bar = 16

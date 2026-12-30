@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! The audio callback never allocates nor frees: `assert_no_alloc` aborts
 //! the whole test if it does.
 

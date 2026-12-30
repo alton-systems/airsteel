@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! `airsteel-engine play`: plays a file, and again whenever it changes.
 
 use std::ffi::OsString;

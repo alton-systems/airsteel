@@ -169,6 +169,7 @@ scheduler ([`docs/fuzzing.md`](docs/fuzzing.md)).
 
 ## Licence
 
-MPL-2.0 (see [`LICENSE`](LICENSE)). Why, and why everything else, is in
-[`docs/decisions/0001-engine.md`](docs/decisions/0001-engine.md). To
+GPL-3.0-or-later (see [`LICENSE`](LICENSE)). Why, and what code may come in,
+is in [`docs/decisions/0002-licence.md`](docs/decisions/0002-licence.md); why
+everything else, in [`0001-engine.md`](docs/decisions/0001-engine.md). To
 contribute, see [`CONTRIBUTING.md`](CONTRIBUTING.md) (DCO, no CLA).

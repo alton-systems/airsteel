@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! The voice pool: a fixed number of voices, all made up front. Each can
 //! play any sound, so starting a note only sets numbers.
 //!

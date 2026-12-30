@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! The score: what to play, as plain data (`docs/score.md`).
 //!
 //! The same shape is read from TOML (a file) and from JSON (the

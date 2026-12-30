@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! The two ends of the lock-free queues: a [`Controller`] on a normal
 //! thread, a [`Callback`] in the audio one.
 
