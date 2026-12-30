@@ -27,7 +27,7 @@ class Melody(Case):
         return intensities(track["notes"])
 
     def test_sine_tones_give_their_notes(self):
-        notes, played = self.notes(sing(TUNE), "--key", "a-minor", "--instrument", "synth")
+        notes, played = self.notes(sing(TUNE), "--key", "a-minor", "--dynamics", "raw")
         self.assertEqual(notes, WRITTEN)
         for (_, _, level), one in zip([n for n in TUNE if n[0]], played, strict=True):
             self.assertAlmostEqual(one / 127, level / 0.5, delta=0.05)
@@ -103,6 +103,42 @@ class Held(Case):
         wave = np.concatenate([self.sung(p, n, 0, True) for p, n in ((53, 4), (57, 2), (60, 8))])
         with mock.patch.object(melody, "listen", deaf):
             self.assertRegex(self.notes(wave), r"^53:[45] \.(:2)? 60")
+
+
+class Dynamics(Case):
+    def played(self, levels, *args):
+        """What is printed, and the intensities, for a note at each level in dB."""
+        tune = [(57 + 3 * (i % 2), 4, 0.5 * 10 ** (db / 20)) for i, db in enumerate(levels)]
+        wave = room(sing(tune), np.random.default_rng(1), before=2)
+        path = self.record("tune.wav", wave)
+        out = self.folder / "out.toml"
+        printed = self.run_tool("melody", path, "--bpm", BPM, *args, "-o", out)
+        score = out.read_text()
+        (line,) = [line for line in printed.splitlines() if line.startswith("Dynamics: ")]
+        self.assertIn(f"# {line}\n", score)
+        return line, intensities(tomllib.loads(score)["track"][0]["notes"])[1]
+
+    def test_a_take_that_gets_louder(self):
+        rising = np.linspace(-12, 0, 48)
+        line, hard = self.played(rising)
+        self.assertTrue(line.startswith("Dynamics: compressed, "), line)
+        self.assertEqual(len(hard), 48)
+        self.assertLess(max(hard) - min(hard), 16)
+        line, hard = self.played(rising, "--dynamics", "raw")
+        self.assertEqual(line, f"Dynamics: raw, played from {min(hard)} to 127 of 127.")
+        self.assertLess(min(hard), 40)
+
+    def test_an_accent_stays_and_has_a_limit(self):
+        _, hard = self.played([-12, -12, -12, -7, -12, -12, -12, 0, -12, -12, -12, -12])
+        others = hard[:3] + hard[4:7] + hard[8:]
+        self.assertGreater(hard[3], max(others) + 10)
+        self.assertEqual(hard[7], 120)
+        self.assertGreaterEqual(min(others), 72)
+
+    def test_flat(self):
+        line, hard = self.played([-12, 0, -6, 0], "--dynamics", "flat")
+        self.assertEqual(hard, [100] * 4)
+        self.assertEqual(line, "Dynamics: flat, played from 100 to 100 of 127.")
 
 
 class Writing(unittest.TestCase):

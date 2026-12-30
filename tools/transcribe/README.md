@@ -60,6 +60,12 @@ cargo run --release -- play ~/voice/melody.toml
 - The key is found from what you sang: see below. `--key` sets it instead.
 - `--grid 8` for eighths instead of sixteenths: any number of steps in a bar
   of four beats, up to 64.
+- `--dynamics` says how hard each note is played:
+  - `compressed`, if left out: against the notes some 2.5 seconds around it, at
+    half the difference in dB, from 72 to 120 of 127. Getting louder over the
+    take, or nearer the microphone, doesn't show; an accent does.
+  - `raw`: as loud as it was sung, against the loudest note.
+  - `flat`: 100 for every note.
 - `--instrument` can only be `synth`, the engine's only one that takes notes.
   Shape its sound in the file: `wave`, `mono`, `drive`
   ([`docs/score.md`](../../docs/score.md)).
@@ -79,13 +85,14 @@ moves the notes to it. It says which, how sure it is, and the next two:
 Hum taken out: 60, 120, 240 Hz.
 Room noise 24 dB under the voice: low enough to leave.
 Ignored 2 barks: 1.8 s, 6.0 s.
+Dynamics: compressed, played from 72 to 120 of 127.
 Key: f-major 88%, then f-major-pentatonic 9% and bb-major 2%.
 Moved: bar 1, step 3, 58 to 57, by -65 cents.
 Kept out of the scale: bar 4, step 9, 63, held and steady.
 ```
 
 The same is in the score, as comments, with every note that was moved. The lines
-before the key are about the recording: see "What is cleaned" below.
+before the key are about the recording and the dynamics: see "What is cleaned" below.
 
 - **Under 70% it doesn't move anything to a scale.** It writes the nearest
   semitones and says so. A few notes, or a scale whose sixth or seventh was
