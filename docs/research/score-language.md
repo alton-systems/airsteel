@@ -1,6 +1,8 @@
 # How to write a score in Ashilla: a survey, and three proposals
 
 2026-12-30. Research: nothing here is decided, and nothing is built.
+What was decided from it is in
+[`0004-score-language.md`](../decisions/0004-score-language.md).
 
 Scores are TOML today ([`score.md`](../score.md)). They will be `.airs`
 files, written in [Ashilla](https://github.com/alton-systems/ashilla).
@@ -79,9 +81,8 @@ d1 $ n "0@3 0@3 3@2" # s "superpiano"
 
 ### Sonic Pi
 
-AGPL-3.0-or-later, with much of it under MIT. [`0001-engine.md`](../decisions/0001-engine.md)
-says "its own mix": its `LICENSE.md` now says AGPL, so it falls under the same
-rule as Strudel.
+AGPL-3.0-or-later, with much of it under MIT. It falls under the same rule as
+Strudel.
 
 ```ruby
 live_loop :bass do
