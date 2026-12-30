@@ -9,12 +9,13 @@ from .output import UNSEALED
 MAX_BARS = 64
 
 
-def header(grid, bars, source):
+def header(grid, bars, source, comments=()):
     if bars > MAX_BARS:
         raise Problem(f"that is {bars} bars; a pattern has {MAX_BARS} at most. Cut the recording")
     source = json.dumps(source, ensure_ascii=False)
     return f"# From {source}, by airsteel-transcribe, {UNSEALED}.\n" + (
-        f"tempo = {grid.bpm:g}\nsteps_per_bar = {grid.steps_per_bar}\n"
+        "".join(f"# {comment}\n" for comment in comments)
+        + f"tempo = {grid.bpm:g}\nsteps_per_bar = {grid.steps_per_bar}\n"
     )
 
 

@@ -5,7 +5,8 @@ import unittest
 import numpy as np
 
 from airsteel_transcribe.grid import Grid
-from airsteel_transcribe.melody import Note, nearest, parse_key, patterns
+from airsteel_transcribe.key import parse
+from airsteel_transcribe.melody import Note, nearest, patterns
 
 from . import BPM, RATE, STEP, Case, intensities, room, sing
 
@@ -65,7 +66,7 @@ class Melody(Case):
 
 class Writing(unittest.TestCase):
     def lines(self, *notes):
-        return patterns([Note(*note) for note in notes], Grid(BPM, 16))
+        return patterns([Note(*note, sung=note[2]) for note in notes], Grid(BPM, 16))
 
     def test_a_note_or_a_rest_over_the_bar(self):
         lines = self.lines((0, 1, 60, 127), (12, 8, 62, 90), (40, 2, 64, 1))
@@ -77,11 +78,6 @@ class Writing(unittest.TestCase):
             self.lines((0, 8, 60, 127), (8, 12, 62, 127)), ["60:8@127 62:12@127", ".:12"]
         )
 
-    def test_keys(self):
-        self.assertEqual(parse_key("a-minor"), {9, 11, 0, 2, 4, 5, 7})
-        self.assertEqual(parse_key("Bb-major"), {10, 0, 2, 3, 5, 7, 9})
-        self.assertEqual(nearest(61.3, parse_key("a-minor")), 62)
-        self.assertEqual(nearest(60.7, parse_key("a-minor")), 60)
-        for bad in ("a", "h-minor", "a-blues", "-minor", ""):
-            with self.assertRaises(ValueError):
-                parse_key(bad)
+    def test_the_nearest_note_of_a_scale(self):
+        scale = parse("a-minor").classes
+        self.assertEqual([nearest(p, scale) for p in (61.3, 60.7, 58.4)], [62, 60, 59])

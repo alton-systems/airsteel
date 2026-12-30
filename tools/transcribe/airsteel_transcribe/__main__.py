@@ -44,7 +44,11 @@ def arguments(argv):
         return one
 
     melody = command("melody", "a hummed, sung or whistled melody", "audio", "out.toml")
-    melody.add_argument("--key", help="snap to a scale, such as a-minor or f#-major")
+    melody.add_argument(
+        "--key",
+        help="force a scale, such as a-minor or f#-dorian, or free for plain semitones; "
+        "found from the melody if left out",
+    )
     melody.add_argument(
         "--instrument", choices=["synth"], default="synth", help="the engine's only one for notes"
     )
@@ -60,16 +64,21 @@ def arguments(argv):
 
 
 def melody(args):
-    from . import melody
+    from . import key, melody
 
     try:
-        key = melody.parse_key(args.key) if args.key else None
+        asked = "free" if args.key == "free" else args.key and key.parse(args.key)
     except ValueError as error:
         raise Problem(error) from None
     grid = Grid(args.bpm, args.grid)
-    notes, off = melody.transcribe(audio.load(args.audio), grid, key)
-    text = melody.write(notes, grid, args.instrument, args.audio.name)
-    return text, f"{len(notes)} notes; you sang {off * 100:+.0f} cents from A = 440 Hz, corrected"
+    take = melody.transcribe(audio.load(args.audio), grid, asked)
+    text = melody.write(take, grid, args.instrument, args.audio.name)
+    lines = [
+        f"{len(take.notes)} notes; you sang {take.off * 100:+.0f} cents from A = 440 Hz, corrected",
+        melody.about_the_key(take),
+        *melody.about_the_notes(take, grid),
+    ]
+    return text, "\n".join(lines)
 
 
 def beat(args):
