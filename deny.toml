@@ -1,7 +1,11 @@
-# SPDX-License-Identifier: MPL-2.0
-# Which licences a dependency may have (docs/decisions/0001-engine.md).
-# `cargo deny check licenses` fails, here and in CI, on anything else.
-# Another licence is a decision to take, not a line to add.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Which licences a dependency may have (docs/decisions/0002-licence.md):
+# those that can go into a GPL-3.0-or-later program. `cargo deny check
+# licenses` fails, here and in CI, on anything else. Another licence is a
+# decision to take, not a line to add.
+#
+# Left out on purpose: GPL-2.0-only, which can't be combined with GPL-3.0,
+# and AGPL, which would put its own terms on the whole program.
 [graph]
 targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
 
@@ -18,7 +22,16 @@ allow = [
     "BSL-1.0",
     # notify, which sees a score change on disk: a public-domain dedication.
     "CC0-1.0",
+    "GPL-2.0-or-later",
+    "GPL-3.0-or-later",
     "ISC",
+    # Every version of the LGPL lets its code be used under GPL-3.0.
+    "LGPL-2.0-only",
+    "LGPL-2.0-or-later",
+    "LGPL-2.1-only",
+    "LGPL-2.1-or-later",
+    "LGPL-3.0-only",
+    "LGPL-3.0-or-later",
     "MIT",
     "MPL-2.0",
     "Zlib",

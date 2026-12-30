@@ -6,7 +6,7 @@ The audio engine behind airsteel, a live-coded music package for
 [ae](https://github.com/alton-systems/ae). Ashilla (ae's Lisp) describes
 music and makes a score; this engine plays the score in time. It never
 depends on ae or Ashilla. The decisions, and why, are in
-`docs/decisions/0001-engine.md`: don't reopen one without discussing it.
+`docs/decisions/`: don't reopen one without discussing it.
 
 ## Where things are
 
@@ -47,13 +47,15 @@ Whatever `Callback::fill` reaches (`link`, `engine`, `sequencer`,
 - Before each commit: `cargo fmt`, `cargo clippy --all-targets -- -D
   warnings`, `cargo test`. With a new dependency, `cargo deny check` too.
   After a change to the callback or the device, `tests/soak.rs` by hand.
-- Dependencies: MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0, CC0-1.0 or
-  BSL-1.0 only
-  (`deny.toml`). Another licence is a decision for the author.
-- Never copy code from SuperCollider, TidalCycles, Strudel, Sonic Pi or
-  any other GPL or AGPL project, nor from ae, which is GPL. Study only.
-- Use fundsp for DSP it has. The core stays ours.
-- Every source file starts with `SPDX-License-Identifier: MPL-2.0`.
+- Only code compatible with GPL-3.0-or-later comes in, as a dependency
+  (`deny.toml` has the list) or ported. Never GPL-2.0-only, nor AGPL, as
+  Strudel is. Another licence is a decision for the author.
+- Code may be ported from GPL projects, by the rules of
+  `docs/decisions/0002-licence.md`: check the licence of the file itself,
+  keep its credit, make it idiomatic Rust, test it.
+- For DSP, the best code wins: fundsp's, a port or a library. The clock, the
+  scheduler, the score and the protocol stay ours: nothing is ported there.
+- Every source file starts with `SPDX-License-Identifier: GPL-3.0-or-later`.
 - Small commits, signed off (`git commit -s`). Commit messages, code,
   comments and docs in English.
 - A change to the score or the protocol changes `docs/score.md` or
