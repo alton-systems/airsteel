@@ -12,7 +12,7 @@ import soundfile
 
 from airsteel_transcribe import Problem, output
 
-from . import BPM, RATE, STEP, Case, mouth, room
+from . import BPM, RATE, STEP, Case, mouth, read_forms, room
 
 SOUNDS = ("kick", "snare", "hat", "open-hat", "click")
 LEVELS = {"X": 0.4, "x": 0.28, "o": 0.14}
@@ -77,6 +77,18 @@ class Beat(Case):
             {name: track["instrument"] for name, track in tracks.items()},
             {"kick": "kick", "snare": "snare", "hat": "hat", "open-hat": "hat", "click": "hat"},
         )
+
+    def test_it_is_the_same_in_ashilla(self):
+        path = self.record("beat.wav", perform(BEAT))
+        text = self.in_both("beat", path, "--bpm", BPM, "--model", self.model)
+        self.assertIn(
+            "\n; The kit has no 'click', so it plays as a hat. For a recording of it:\n"
+            '; (instrument "sample") and (file "...wav").\n(track "click"\n',
+            text,
+        )
+        tracks = {name: fields for _, name, *fields in read_forms(text)[2:]}
+        for name, steps in BEAT.items():
+            self.assertEqual(tracks[name][-1], ["steps", ["bars", steps[:31], steps[32:]]])
 
     def test_recordings_of_a_phone(self):
         wav = self.record("beat.wav", perform(BEAT))

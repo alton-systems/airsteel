@@ -493,8 +493,9 @@ def bars(notes, grid):
     return grid.bars(end)
 
 
-def patterns(notes, grid):
-    """The notes as the engine writes them, a line for each bar."""
+def patterns(notes, grid, name=str):
+    """The notes as a score has them, a line for each bar. `name` writes a
+    pitch."""
     bar, count = grid.steps_per_bar, bars(notes, grid)
     lines = [[] for _ in range(count)]
     at = 0
@@ -502,7 +503,7 @@ def patterns(notes, grid):
         rest(lines, bar, at, note.step)
         length = min(note.length, count * bar - note.step)
         lines[note.step // bar].append(
-            f"{note.pitch}{f':{length}' if length > 1 else ''}@{note.intensity}"
+            f"{name(note.pitch)}{f':{length}' if length > 1 else ''}@{note.intensity}"
         )
         at = note.step + length
     rest(lines, bar, at, count * bar)
@@ -545,9 +546,8 @@ def about_the_notes(take, grid):
     return lines
 
 
-def write(take, grid, instrument, source):
-    lines = patterns(take.notes, grid)
+def write(form, take, grid, instrument, source):
+    lines = patterns(take.notes, grid, form.pitch)
     comments = [*take.report, about_the_key(take), *about_the_notes(take, grid)]
-    return score.header(grid, len(lines), source, comments) + score.track(
-        "notes", lines, name="melody", instrument=instrument
-    )
+    track = form.track("melody", {"instrument": instrument}, "notes", lines, grid.steps_per_bar)
+    return score.header(form, grid, len(lines), source, comments) + "\n" + track

@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Synthetic voices: what was sung is known, so the score can be checked."""
 
+import json
 import os
 import re
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
@@ -99,13 +101,94 @@ class Case(unittest.TestCase):
         """The score the tool writes, played by the engine if there is one."""
         out = self.folder / "out.toml"
         self.run_tool(*args, "-o", out)
-        if engine := os.environ.get("AIRSTEEL_ENGINE"):
-            wav = self.folder / "out.wav"
-            subprocess.run([engine, "render", out, "--bars", "1", "-o", wav], check=True)
-            self.assertGreater(np.abs(soundfile.read(wav)[0]).max(), 0.01)
+        self.play(out)
         return out.read_text()
+
+    def play(self, score):
+        """What the engine makes of a TOML score, if there is an engine."""
+        if engine := os.environ.get("AIRSTEEL_ENGINE"):
+            wav = score.with_suffix(".wav")
+            subprocess.run([engine, "render", score, "--bars", "4", "-o", wav], check=True)
+            sound = soundfile.read(wav)[0]
+            self.assertGreater(np.abs(sound).max(), 0.01)
+            return sound
+
+    def in_both(self, *args):
+        """The same recording as .airs and as TOML: the front must make the
+        same score of the first as the second is, and the engine the same
+        sound. Gives the .airs."""
+        toml, airs = self.folder / "both.toml", self.folder / "both.airs"
+        for out in (toml, airs):
+            self.run_tool(*args, "-o", out)
+        expanded = self.expand(airs)
+        # The front leaves out the line of a bar with nothing new in it.
+        written = tomllib.loads(re.sub(r"\n\n+(?!\[\[|#)", "\n", toml.read_text()))
+        self.assertEqual(expanded, written)
+        # The engine reads no .airs: it gets what the front made of it.
+        again = self.folder / "expanded.toml"
+        again.write_text(as_toml(expanded))
+        self.assertTrue(np.array_equal(self.play(again), self.play(toml)))
+        return airs.read_text()
+
+    def expand(self, airs):
+        """What the front makes of an .airs, as `tomllib` would read it."""
+        front = os.environ.get("AIRSTEEL_FRONT")
+        if not front:
+            self.skipTest("AIRSTEEL_FRONT doesn't say where the front, `airsteel`, is")
+        done = subprocess.run([front, "expand", airs], capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        score = {"track": []}
+        for first, *rest in read_forms(done.stdout):
+            if first == "track":
+                name, *fields = rest
+                track = {field.replace("-", "_"): value for field, value in fields}
+                for pattern in ("notes", "steps"):
+                    if pattern in track:
+                        track[pattern] = in_numbers(track[pattern]) + "\n"
+                score["track"].append({"name": name, **track})
+            else:
+                score[first.replace("-", "_")] = rest[0]
+        return score
 
 
 def intensities(notes):
     """The notes without how hard they are played, and that apart."""
     return re.sub(r"@\d+", "", notes), [int(i) for i in re.findall(r"@(\d+)", notes)]
+
+
+def read_forms(text):
+    """Ashilla's lists as Python's, with its strings and numbers."""
+    stack = [[]]
+    for token in re.findall(r';[^\n]*|[()]|"(?:\\.|[^"\\])*"|[^\s()";]+', text):
+        if token == "(":
+            stack.append([])
+        elif token == ")":
+            done = stack.pop()
+            stack[-1].append(done)
+        elif token[0] == '"':
+            # A line goes on under the one before: that margin isn't music.
+            stack[-1].append(re.sub(r"\n *", "\n", re.sub(r"\\(.)", r"\1", token[1:-1])))
+        elif re.fullmatch(r"-?\d+(\.\d+)?", token):
+            stack[-1].append(json.loads(token))
+        elif token[0] != ";":
+            stack[-1].append(token)
+    (forms,) = stack
+    return forms
+
+
+def in_numbers(pattern):
+    """The pattern with a number for each note's name, c4 being 60."""
+    letters = {"c": 0, "d": 2, "e": 4, "f": 5, "g": 7, "a": 9, "b": 11}
+
+    def number(name):
+        letter, sign, octave = name.groups()
+        return str(letters[letter] + {"": 0, "#": 1, "b": -1}[sign] + 12 * (int(octave) + 1))
+
+    return re.sub(r"\b([a-g])([#b]?)(-?\d)(?=[:@\s]|$)", number, pattern)
+
+
+def as_toml(score):
+    lines = [f"{name} = {json.dumps(value)}" for name, value in score.items() if name != "track"]
+    for track in score["track"]:
+        lines += ["[[track]]", *(f"{name} = {json.dumps(value)}" for name, value in track.items())]
+    return "\n".join(lines) + "\n"

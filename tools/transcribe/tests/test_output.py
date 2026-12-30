@@ -18,12 +18,14 @@ MODEL = (
 
 
 class Output(Case):
+    name, score_text = "out.toml", SCORE
+
     def setUp(self):
         super().setUp()
-        self.out = self.folder / "out.toml"
+        self.out = self.folder / self.name
 
-    def write(self, text=SCORE, kind="score", force=False):
-        output.write(self.out, text, kind, force)
+    def write(self, text=None, kind="score", force=False):
+        output.write(self.out, text or self.score_text, kind, force)
 
     def refused(self, why, **how):
         """Refused, with nothing changed and nothing left behind."""
@@ -36,8 +38,8 @@ class Output(Case):
     def test_a_fresh_file_and_a_new_take_over_it(self):
         self.write()
         self.assertNotIn(UNSEALED, self.out.read_text())
-        self.write(SCORE.replace("132", "140"))
-        self.assertIn("tempo = 140", self.out.read_text())
+        self.write(self.score_text.replace("132", "140"))
+        self.assertIn("140", self.out.read_text())
         self.assertEqual(list(self.folder.iterdir()), [self.out])
 
     def test_an_edited_file_needs_force(self):
@@ -55,12 +57,12 @@ class Output(Case):
             self.write()
 
     def test_one_with_no_hash_counts_as_edited(self):
-        self.out.write_text(SCORE.replace(f", {UNSEALED}", ""))
+        self.out.write_text(self.score_text.replace(f", {UNSEALED}", ""))
         self.refused("was edited")
         self.write(force=True)
 
     def test_a_file_from_elsewhere_is_never_replaced(self):
-        for content in ("", "tempo = 132\n", "# mine\n" + SCORE, "RIFF\0\0\0\0WAVE"):
+        for content in ("", "tempo = 132\n", "# mine\n" + self.score_text, "RIFF\0\0\0\0WAVE"):
             self.out.write_text(content)
             self.refused("is not a score that")
             self.refused("even with --force", force=True)
@@ -83,7 +85,7 @@ class Output(Case):
         self.write()
         old = self.out.read_text()
         with open(self.out) as playing:
-            self.write(SCORE.replace("132", "140"))
+            self.write(self.score_text.replace("132", "140"))
             # Whoever had it open still reads the old one, whole.
             self.assertEqual(playing.read(), old)
         now = self.out.read_text()
@@ -100,6 +102,13 @@ class Output(Case):
         self.write()
         self.assertTrue(self.out.is_symlink())
         self.assertEqual(os.stat(real).st_mode & 0o777, 0o640)
+
+
+class OutputInAshilla(Output):
+    """By the same rules."""
+
+    name = "out.airs"
+    score_text = f'; From "a.wav", by airsteel-transcribe, {UNSEALED}.\n(tempo 132)\n'
 
 
 class CommandLine(Case):

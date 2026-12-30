@@ -1,6 +1,6 @@
 # The analysis of a melody
 
-`melody` writes two files: the score, `melody.toml`, and beside it
+`melody` writes two files: the score, `melody.airs`, and beside it
 `melody.analysis.json`, with what was sung before it became that score. It is
 for a program that shows the melody, as the studio will: the pitch curve under
 the notes, the notes that were moved, and the doubtful ones.
@@ -14,7 +14,7 @@ sounds different.
   "format": "airsteel-melody-1",
   "written": "by airsteel-transcribe, sha256:5a0c...",
   "recording": {"file": "melody.wav", "sha256": "sha256:9b1e..."},
-  "score": {"file": "melody.toml", "sha256": "sha256:c47d..."},
+  "score": {"file": "melody.airs", "sha256": "sha256:c47d..."},
   "grid": {"tempo": 132.0, "steps_per_bar": 16, "start": 2.004},
   "tuning": 30,
   "key": "a-major",
@@ -52,7 +52,9 @@ add it to have what was really sung.
 | `ignored` | What was heard and left out: `bark`, `meow`, `bird`, `cough`, `door or knock`, `car horn`, or `far note`, too far from the rest |
 | `curve` | Points of `[time, pitch, confidence]`, 12 ms apart |
 
-**The score it is about.** If `score.sha256` isn't the hash in the score's first
+**The score it is about** is in `score`: an `.airs` or a TOML, whichever was
+written last under that name, for `melody.airs` and `melody.toml` share one
+analysis. If `score.sha256` isn't the hash in the score's first
 line, the analysis is of another take. If it is, the score may still have been
 edited since: then its notes may not be these.
 
@@ -62,7 +64,7 @@ edited since: then its notes may not be these.
 |---|---|
 | `bar`, `step` | Where it is in the score, both from 1 |
 | `length` | In steps |
-| `note` | As written in the score |
+| `note` | Its number: 60 is the `c4` of an `.airs` |
 | `start`, `end` | When it was sung |
 | `sung` | Its pitch, from the middle of the note, without its scoop or its fall |
 | `deviation` | `sung` less the note written: under 0, it was sung flat |
