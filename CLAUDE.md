@@ -49,7 +49,9 @@ Whatever `Callback::fill` reaches (`link`, `engine`, `sequencer`,
   After a change to the callback or the device, `tests/soak.rs` by hand.
 - Only code compatible with GPL-3.0-or-later comes in, as a dependency
   (`deny.toml` has the list) or ported. Never GPL-2.0-only, nor AGPL, as
-  Strudel is. Another licence is a decision for the author.
+  Strudel is. GPL-3.0-only is case by case, as a dependency and never a
+  port: an exception in `deny.toml`, with its reason. That, or another
+  licence, is a decision for the author.
 - Code may be ported from GPL projects, by the rules of
   `docs/decisions/0002-licence.md`: check the licence of the file itself,
   keep its credit, make it idiomatic Rust, test it.
