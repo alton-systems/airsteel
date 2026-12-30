@@ -70,6 +70,12 @@ def arguments(argv):
     return parser.parse_args(argv)
 
 
+def cents(semitones):
+    """With its sign, but for zero."""
+    whole = round(semitones * 100)
+    return f"{whole:+d} cents" if whole else "0 cents"
+
+
 def melody(args):
     from . import key, melody
 
@@ -81,7 +87,7 @@ def melody(args):
     take = melody.transcribe(audio.load(args.audio), grid, asked, args.dynamics)
     text = melody.write(take, grid, args.instrument, args.audio.name)
     lines = [
-        f"{len(take.notes)} notes; you sang {take.off * 100:+.0f} cents from A = 440 Hz, corrected",
+        f"{len(take.notes)} notes; you sang {cents(take.off)} from A = 440 Hz, corrected",
         *take.report,
         melody.about_the_key(take),
         *melody.about_the_notes(take, grid),
