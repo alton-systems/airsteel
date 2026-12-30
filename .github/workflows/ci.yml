@@ -33,7 +33,7 @@ jobs:
           sudo prlimit --pid $$ --rtprio=98:98
           AIRSTEEL_EXPECT_REALTIME=1 cargo test --locked --test realtime
 
-  # tools/transcribe, and that the engine plays what it writes.
+  # tools/transcribe, and that the front and the engine read what it writes.
   transcribe:
     runs-on: ubuntu-latest
     steps:
@@ -42,7 +42,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: ALSA's headers, and ffmpeg
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev ffmpeg
-      - run: cargo build --locked
+      - run: cargo build --locked --workspace
       - name: its own Python
         working-directory: tools/transcribe
         run: |
@@ -58,6 +58,7 @@ jobs:
         working-directory: tools/transcribe
         env:
           AIRSTEEL_ENGINE: ${{ github.workspace }}/target/debug/airsteel-engine
+          AIRSTEEL_FRONT: ${{ github.workspace }}/target/debug/airsteel
 
   # The rust-version of Cargo.toml.
   msrv:

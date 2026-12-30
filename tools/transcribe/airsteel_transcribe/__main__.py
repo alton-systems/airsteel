@@ -6,7 +6,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from . import Problem, audio, output
+from . import Problem, audio, output, score
 from .grid import Grid
 
 # What needs the big libraries is imported by the command that uses it, so
@@ -43,7 +43,7 @@ def arguments(argv):
         )
         return one
 
-    melody = command("melody", "a hummed, sung or whistled melody", "audio", "out.toml")
+    melody = command("melody", "a hummed, sung or whistled melody", "audio", "out.airs")
     melody.add_argument(
         "--key",
         help="force a scale, such as a-minor or f#-dorian, or free for plain semitones; "
@@ -59,7 +59,7 @@ def arguments(argv):
         help="how hard each note is played: against the notes around it, as loud as it was "
         "sung, or all the same; compressed if left out",
     )
-    beat = command("beat", "a beat made with the mouth", "audio", "out.toml")
+    beat = command("beat", "a beat made with the mouth", "audio", "out.airs")
     beat.add_argument("--model", type=Path, required=True, help="made by calibrate")
     for one in (melody, beat):
         one.add_argument("--bpm", type=number(float, 20, 400), required=True)
@@ -85,7 +85,7 @@ def melody(args):
         raise Problem(error) from None
     grid = Grid(args.bpm, args.grid)
     take = melody.transcribe(audio.load(args.audio), grid, asked, args.dynamics)
-    text = melody.write(take, grid, args.instrument, args.audio.name)
+    text = melody.write(score.form(args.output), take, grid, args.instrument, args.audio.name)
     lines = [
         f"{len(take.notes)} notes; you sang {cents(take.off)} from A = 440 Hz, corrected",
         *take.report,
@@ -103,7 +103,7 @@ def beat(args):
     grid = Grid(args.bpm, args.grid)
     hits = beat.transcribe(audio.load(args.audio), grid, name)
     count = Counter(hit.sound for hit in hits)
-    text = beat.write(hits, sounds, grid, args.audio.name)
+    text = beat.write(score.form(args.output), hits, sounds, grid, args.audio.name)
     return [text], ", ".join(f"{count[sound]} {sound}" for sound in sounds if count[sound])
 
 
@@ -139,6 +139,8 @@ def main(argv=None):
         # Before the work too, so as not to refuse only at the end of it.
         for path, kind in files:
             output.check(path, kind, args.force)
+        if args.command != "calibrate":
+            score.form(args.output)
         texts, summary = {"melody": melody, "beat": beat, "calibrate": calibrate}[args.command](
             args
         )

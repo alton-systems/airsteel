@@ -46,10 +46,10 @@ def instrument(sound):
     return next((one for one in KIT if one in sound.lower()), "hat")
 
 
-def write(hits, sounds, grid, source):
+def write(form, hits, sounds, grid, source):
     bar = grid.steps_per_bar
     bars = grid.bars(max(hit.step for hit in hits) + 1)
-    text = score.header(grid, bars, source)
+    text = score.header(form, grid, bars, source)
     for sound in sounds:
         steps = ["."] * (bars * bar)
         for hit in hits:
@@ -58,11 +58,14 @@ def write(hits, sounds, grid, source):
         if set(steps) == {"."}:
             continue
         plays = instrument(sound)
+        text += "\n"
         if sound != plays:
+            sample = f"{form.field('instrument', 'sample')} and {form.field('file', '...wav')}"
             text += (
-                f"\n# The kit has no {sound!r}, so it plays as a {plays}. For a recording of it:"
-                '\n# instrument = "sample" and file = "...wav".'
+                f"{form.COMMENT} The kit has no {sound!r}, so it plays as a {plays}. "
+                f"For a recording of it:\n{form.COMMENT} {sample}.\n"
             )
         lines = [" ".join(steps[at : at + bar]) for at in range(0, len(steps), bar)]
-        text += score.track("steps", lines, name=sound, instrument=plays, gain=KIT[plays])
+        fields = {"instrument": plays, "gain": KIT[plays]}
+        text += form.track(sound, fields, "steps", lines, bar)
     return text

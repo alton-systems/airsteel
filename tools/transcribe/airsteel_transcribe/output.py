@@ -18,7 +18,7 @@ UNSEALED = "sha256:" + "0" * 64
 # How each kind of file starts. The hash may be missing: then it can't be told
 # whether the file was edited, and it counts as if it was.
 STARTS = {
-    "score": rb'# From "[^\r\n]*", by airsteel-transcribe(?:, (sha256:\w*))?\.\r?\n',
+    "score": rb'[#;] From "[^\r\n]*", by airsteel-transcribe(?:, (sha256:\w*))?\.\r?\n',
     "model": rb'\{\s*"format": "airsteel-mouth-\d+",'
     rb'(?:\s*"written": "by airsteel-transcribe, (sha256:\w*)")?',
     "analysis": rb'\{\s*"format": "airsteel-melody-\d+",'
@@ -27,8 +27,8 @@ STARTS = {
 
 
 def beside(score):
-    """Where the analysis of a score goes: melody.toml, melody.analysis.json."""
-    return score.with_name(score.name.removesuffix(".toml") + ".analysis.json")
+    """Where the analysis of a score goes: melody.airs, melody.analysis.json."""
+    return score.with_suffix(".analysis.json")
 
 
 def digest(unsealed):

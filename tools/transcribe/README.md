@@ -1,6 +1,6 @@
 # airsteel-transcribe
 
-A prototype: record your voice, get a score that airsteel-engine plays.
+A prototype: record your voice, get a score that airsteel plays.
 
 - `melody` turns humming, singing or whistling into a track of notes, with
   [Basic Pitch](https://github.com/spotify/basic-pitch).
@@ -37,7 +37,7 @@ pw-record --channels 1 ~/voice/melody.wav     # Ctrl+C stops
 play the guide in headphones while you record, or the microphone hears it too:
 
 ```sh
-cargo run --release -- play tools/transcribe/guide.toml
+cargo run --release -p airsteel -- play tools/transcribe/guide.toml
 ```
 
 It is a click and a low A, at 132; edit its tempo and its note.
@@ -54,10 +54,33 @@ of the score, whatever silence comes before it.
 ## A melody
 
 ```sh
-tools/transcribe/airsteel-transcribe melody ~/voice/melody.wav --bpm 132 --instrument synth -o ~/voice/melody.toml
-cargo run --release -- play ~/voice/melody.toml
+tools/transcribe/airsteel-transcribe melody ~/voice/melody.wav --bpm 132 --instrument synth -o ~/voice/melody.airs
+cargo run --release -p airsteel -- play ~/voice/melody.airs
 ```
 
+The score is the plainest there is, to read and to edit: a string for each bar,
+and notes by name.
+
+```scheme
+; From "melody.wav", by airsteel-transcribe, sha256:9b89d7c4.
+; Key: d-minor 91%, then f-major 6% and g-dorian 2%.
+(tempo 132)
+(steps-per-bar 16)
+
+(track "melody"
+  (instrument "synth")
+  (notes (bars "d4:4@96 f4:2@90 a4:2@99 .:2 g4:2@92 f4:4@88"
+               "e4:4@94 .:8 a3:8@97
+                d4:12@101")))
+```
+
+A note held over a bar line has the bars it is in together in one string, a line
+for each: the A above lasts from the second bar into the third.
+
+- **`-o` says how it is written.** `melody.airs` is in Ashilla, as above.
+  `melody.toml` is the same score in TOML, with numbers for the notes, for the
+  engine alone: `cargo run --release -- play ~/voice/melody.toml`.
+  [`docs/score.md`](../../docs/score.md) has both. Another ending is refused.
 - The key is found from what you sang: see below. `--key` sets it instead.
 - `--grid 8` for eighths instead of sixteenths: any number of steps in a bar
   of four beats, up to 64.
@@ -111,7 +134,7 @@ before the key are about the recording and the dynamics: see "What is cleaned" b
 
 ### What was sung
 
-Beside the score, `melody.toml`, goes `melody.analysis.json`: the pitch curve,
+Beside the score, `melody.airs`, goes `melody.analysis.json`: the pitch curve,
 how far each note was sung from what was written, which were moved or are
 doubtful, and what was ignored. It is for the studio to show; the score plays
 without it. [`analysis.md`](analysis.md) has its format.
@@ -196,8 +219,8 @@ three nearest neighbours there are. Delete a line to forget a bad take;
 
 ```sh
 pw-record --channels 1 ~/voice/beat.wav       # Ctrl+C stops
-tools/transcribe/airsteel-transcribe beat ~/voice/beat.wav --bpm 132 --model ~/voice/my-mouth.json -o ~/voice/beat.toml
-cargo run --release -- play ~/voice/beat.toml
+tools/transcribe/airsteel-transcribe beat ~/voice/beat.wav --bpm 132 --model ~/voice/my-mouth.json -o ~/voice/beat.airs
+cargo run --release -p airsteel -- play ~/voice/beat.airs
 ```
 
 Each hit is `X`, `x` or `o` against the loudest of the same sound. The engine
@@ -228,7 +251,8 @@ and check every note and step.
 Without the sound classifier, and no network to download it, those that need it
 are skipped.
 With `AIRSTEEL_ENGINE=../../target/release/airsteel-engine` the engine also
-plays each score.
+plays each score. With `AIRSTEEL_FRONT=../../target/release/airsteel` too, an
+`.airs` is checked to be the same score as the TOML, and the same sound.
 
 ## How the key is found
 
