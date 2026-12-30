@@ -33,6 +33,29 @@ jobs:
           sudo prlimit --pid $$ --rtprio=98:98
           AIRSTEEL_EXPECT_REALTIME=1 cargo test --locked --test realtime
 
+  # The studio: a workspace of its own, since GPUI is slow to build. No window
+  # here, and none needed.
+  studio:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: studio
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: studio
+      - name: the headers of ALSA, the fonts and X11
+        run: >
+          sudo apt-get update && sudo apt-get install -y libasound2-dev
+          libfontconfig-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - run: cargo test --locked
+
   # tools/transcribe, and that the front and the engine read what it writes.
   transcribe:
     runs-on: ubuntu-latest
