@@ -22,7 +22,7 @@ simply as possible, says what should have happened:
 | What must be true |
 |---|
 | every step comes on its frame, in order, none lost and none doubled |
-| every step starts exactly its notes |
+| every step starts exactly its notes, each on its frame, swung or not, with its intensity and its slide |
 | a swap is at the first bar after its load, and nowhere else |
 | at most 64 voices sound, and none 11 ms or so after a stop |
 | every sample of the output is a number from -1 to 1 |
