@@ -23,7 +23,7 @@ pub enum Look {
 struct Drawn {
     rect: Rect,
     look: Look,
-    /// From 0 to 1, and in how many hits. A note is always a whole one.
+    /// How hard it is played, from 0 to 1, and in how many hits.
     level: f32,
     hits: u32,
 }
@@ -55,7 +55,7 @@ impl Picture {
             let (level, hits) = match pattern.kind {
                 Kind::Steps => hit(&word.text()),
                 Kind::Notes if is_rest(word) => continue,
-                Kind::Notes => (1.0, 1),
+                Kind::Notes => (word.velocity() as f32 / 127.0, 1),
             };
             // A drum's step has no pitch, and one rectangle.
             let pitches: Vec<u8> = match pattern.kind {
@@ -175,7 +175,13 @@ impl Picture {
                 w: w - 2.0,
                 h: h - 2.0,
             };
-            block(self.at(corner, note), word.look, window);
+            // The softer, the dimmer, but never too dim to be seen.
+            block(
+                self.at(corner, note),
+                word.look,
+                0.25 + 0.75 * word.level,
+                window,
+            );
         }
     }
 
@@ -216,7 +222,7 @@ impl Picture {
                     w: each - 1.0,
                     h: tall,
                 };
-                block(self.at(corner, bar), word.look, window);
+                block(self.at(corner, bar), word.look, 1.0, window);
             }
         }
     }
@@ -274,15 +280,19 @@ impl Picture {
     }
 }
 
-fn block(at: Bounds<Pixels>, look: Look, window: &mut Window) {
+fn block(at: Bounds<Pixels>, look: Look, level: f32, window: &mut Window) {
     let ink: Hsla = match look {
-        Look::Plain => colour(theme::AIR_500),
-        Look::Pointed => colour(theme::AIR_300),
+        Look::Plain => faint(theme::AIR_500, level),
+        Look::Pointed => faint(theme::AIR_300, level),
         Look::Playing => {
             window.paint_drop_shadows(at, px(2.0).into(), &theme::glow());
             colour(theme::AIR_100)
         }
     };
-    let none = transparent_black();
-    window.paint_quad(quad(at, px(2.0), ink, px(0.0), none, Default::default()));
+    // However soft it is, one sees where the cursor is, and its other uses.
+    let (edge, line) = match look {
+        Look::Pointed => (px(1.0), colour(theme::AIR_300)),
+        _ => (px(0.0), transparent_black()),
+    };
+    window.paint_quad(quad(at, px(2.0), ink, edge, line, Default::default()));
 }

@@ -1,8 +1,8 @@
 # The studio
 
 A window for one score: its `.airs` code, lit as it plays, and its notes, which
-are the same words seen another way. Milestone 1: no assistant and no graph of
-devices yet. It is made with GPUI and gpui-component; why is in
+are the same words seen another way. Milestone 2: notes are written with
+the mouse too, and there is no assistant and no graph of devices yet. It is made with GPUI and gpui-component; why is in
 [`0005-studio-stack.md`](../docs/decisions/0005-studio-stack.md).
 
 ![The code and the piano roll, playing](screenshots/roll.png)
@@ -28,6 +28,10 @@ and `test` in here too.
 | `ctrl-space` | plays, and stops |
 | `ctrl-s` | saves; what plays changes at the next bar |
 | `ctrl-r` | opens and closes the notes |
+| `ctrl-shift-r` | the notes over the whole window, and back |
+| `esc` | from full size, back to the code |
+| `ctrl`-scroll, `shift`-scroll | at full size, zooms sideways, and up and down |
+| `delete` | after a click in the notes, the lit note becomes a rest |
 
 - **What plays is what was saved.** With a mistake in it, the old music goes on,
   and the mistake is marked at its line and column. A click on the message goes
@@ -35,17 +39,49 @@ and `test` in here too.
 - **The notes** are a piano roll for `notes` and a step grid for `steps`. They
   never open by themselves. Open, they follow the cursor: its track, and its
   word. A click on a note takes the cursor to its word.
-- **A drag up or down** writes the note's word again, and one undo takes it
-  back. It is heard once it is saved. All the copies of a word that is repeated
-  move together, since it is one word.
+- **The mouse writes the score.** Each gesture on the roll changes only the words
+  that it must, and one undo takes it back. It is heard once it is saved.
 - **A file that changed on disk** isn't written over, nor unsaved changes lost,
   without asking twice.
+
+## Notes with the mouse
+
+![A note being dragged at full size, and its line of code](screenshots/full.png)
+
+| On the roll | What it writes |
+|---|---|
+| drag a note | its pitch, and the rests before and after it |
+| drag its end | how long it lasts: from the rest after it, then from the next note, which keeps a step |
+| click an empty place | the rest there splits, and a note of one step is written |
+| right-click a note | a rest, one with those next to it; of a chord, only that note goes |
+| `alt` while dragging | what comes after moves too |
+
+- **The other notes stay where they are.** A note goes sideways as far as the
+  notes next to it.
+- **A string always lasts as long as it did**, or its bars would break. A note
+  doesn't leave its string, and with `alt` what comes after moves into the rest
+  at the string's end. With no rest there it doesn't move.
+- **One word is one thing.** The notes of a chord go up and down alone, but
+  sideways and at their end together. A note that is used in many places, by
+  its name, with `times` or with `transpose`, is changed where it is written,
+  and all of its uses are lit.
+- **Where a note sounds, another can't start**: the words of a track follow each
+  other. The studio says so.
+- **A step is the least there is.** A length is in whole steps, in the score and
+  in the engine, so nothing finer can be written.
+- **A `~` goes away** when there is a rest after its note, since it would slide
+  nowhere.
+- **The softer a note, the dimmer it is.**
+- In the notes, `ctrl-z` and `ctrl-shift-z` undo and redo in the code.
+  Some window managers keep `alt` and a drag for themselves; i3 only does so if
+  `alt` is its `$mod`.
 
 ## How it is made
 
 ```
 src/session.rs   # what was read, saved and given to the engine; what plays
-src/score.rs     # from the text to the notes and back: edits, places, drags
+src/score.rs     # from the text to the notes: edits, places
+src/gesture.rs   # from the notes to the text: what each gesture writes
 src/notes.rs     # where each note goes, and which one is under the pointer
 src/syntax.rs    # the colours of the code
 src/engine.rs    # airsteel-engine serve, on threads of its own
@@ -55,7 +91,7 @@ src/theme.rs     # colours and fonts
 src/measure.rs   # only with the feature `measure`
 ```
 
-The first five know nothing of a window, and have the tests.
+The first six know nothing of a window, and have the tests.
 
 ## How it looks
 
@@ -103,17 +139,21 @@ Measured as in 0005, on the same laptop (1920x1080 at 144 Hz, i3, X11), with
 
 | | Between frames, p50 / p95 / p99 (ms) | Late | Work a frame (ms) |
 |---|---|---|---|
-| Playing, the code alone | 6.9 / 7.6 / 7.9 | 0.0% | 1.9 / 2.3 / 2.5 |
-| Playing, with the notes | 6.9 / 7.6 / 7.9 | 0.1% | 1.7 / 2.1 / 2.2 |
-| Dragging a note | 6.9 / 7.6 / 8.1 | 0.0% | 1.8 / 2.2 / 2.6 |
-| Typing, 20 keys a second | 6.9 / 7.6 / 8.1 | 0.0% | 1.8 / 2.2 / 2.4 |
+| Playing, the code alone | 6.9 / 7.6 / 8.2 | 0.1% | 1.9 / 2.4 / 2.6 |
+| Playing, with the notes | 6.9 / 7.5 / 7.8 | 0.0% | 1.7 / 2.1 / 2.4 |
+| Dragging a note | 6.9 / 7.6 / 8.0 | 0.0% | 1.7 / 2.3 / 2.6 |
+| Dragging a note at full size, up and sideways | 6.9 / 7.6 / 8.0 | 0.0% | 1.9 / 2.4 / 2.6 |
+| Typing, 20 keys a second | 6.9 / 7.5 / 7.9 | 0.0% | 1.7 / 2.2 / 2.3 |
 
-- A key to the frame handed over: 5.9 / 7.5 / 21.0 ms, over the 61 keys of 120
+- That is the second of two runs, with other work on the machine. The first was
+  the same but for the typing, where 1.3% of the frames were late.
+- A key to the frame handed over: 6.2 / 7.4 / 7.8 ms, over the 61 keys of 120
   that GPUI counted. It isn't the time to the screen, and in 0005 the window was
   at rest when a key came, so the two don't compare.
-- CPU while playing: 4.7% of a core, since it draws only when a step starts. In
-  the table it draws at every refresh, and that takes 40 to 50%.
-- Memory (PSS): 153 MB, without the engine; the spike had 112.
+- CPU while playing: 6 to 8% of a core, since it draws only when a step starts;
+  milestone 1 measured 4.7%. In the table it draws at every refresh, and that
+  takes 40 to 50%.
+- Memory (PSS): 132 MB, without the engine; the spike had 112.
 - Start: about 120 ms, with its files already in memory.
 
 ```sh
@@ -121,5 +161,5 @@ cargo build --profile dist --features measure
 ./measure.sh
 ```
 
-It opens a window over the desktop for some 40 seconds, in silence. It works
+It opens a window over the desktop for some 50 seconds, in silence. It works
 itself from inside, and never takes the keyboard.

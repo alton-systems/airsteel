@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# How long the studio's frames take: README.md. About 45 seconds, in silence,
+# How long the studio's frames take: README.md. About a minute, in silence,
 # on the screen of DISPLAY. The window takes no keyboard, but leave it alone.
 set -eu
 cd "$(dirname "$0")"
@@ -10,7 +10,7 @@ export REFRESH_MS="${REFRESH_MS:-6.94}"
 score=$PWD/target/measure.airs
 sed -E 's/\(gain [0-9.]+\)/(gain 0)/' ../examples/tamborzao.airs > "$score"
 
-# It works by itself for 38 seconds; the memory is read 25 seconds in.
+# It works by itself for 46 seconds; the memory is read 25 seconds in.
 "$studio" "$score" 2> target/measure.log & pid=$!
 sleep 25
 pss=$(awk '/^Pss:/ { print int($2 / 1024) }' "/proc/$pid/smaps_rollup")

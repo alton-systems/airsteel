@@ -199,3 +199,23 @@ Rust, on the same words.
   with it, as said above.
 - **A note with no place** in the file, made by `string-append`, is shown and
   can't be dragged. The studio says why.
+
+## Amendment, 2026-12-30: notes with the mouse
+
+The piano roll writes notes, with the rests that the score already has.
+
+- **The other notes stay where they are**, as in any DAW. The words of a string
+  follow each other, so the rests around a note give and take. `alt` moves what
+  comes after instead.
+- **A string keeps its length**, in every gesture: `bars` asks for whole bars. So
+  `alt` takes from the rest at the end of the string, and stops when there is
+  none.
+- **Only what changed is written**: the words that are others now, with a space
+  of theirs. The rests that a gesture touches become one, but never across a new
+  line.
+- **Nothing finer than a step.** `:n` is a whole number of steps, in the front
+  and in the engine. A melody with finer lengths needs the tuplets that are left
+  for later, in the score, in the protocol and in the sequencer.
+- **Two notes that overlap can't be written** in one track, unless they are a
+  chord: they start and end together. That would be another track, or a change to
+  the language.

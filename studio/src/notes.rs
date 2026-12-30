@@ -9,9 +9,14 @@ pub const LABELS: f32 = 48.0;
 const STEP: std::ops::RangeInclusive<f32> = 15.0..=80.0;
 const ROW: std::ops::RangeInclusive<f32> = 11.0..=18.0;
 const BAR: f32 = 36.0;
-/// The roll shows at least this many semitones, and some around the notes.
+/// With the zoom.
+const ANY_STEP: std::ops::RangeInclusive<f32> = 4.0..=320.0;
+const ANY_ROW: std::ops::RangeInclusive<f32> = 6.0..=60.0;
+/// The roll has every note there is. Before any zoom it shows at least this
+/// many semitones, and some around the notes.
 const SEMITONES: i32 = 24;
 const AROUND: i32 = 3;
+const HIGHEST: i32 = 127;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
@@ -41,38 +46,73 @@ pub struct Layout {
     pub rows: u32,
     pub highest: i32,
     view: (f32, f32),
+    /// Where the notes are, from the top.
+    middle: f32,
 }
 
 impl Layout {
-    pub fn new(pattern: &Pattern, steps_per_bar: u32, view: (f32, f32)) -> Self {
+    /// `zoom` is of the steps and of the rows, 1 being what fits.
+    pub fn new(pattern: &Pattern, steps_per_bar: u32, view: (f32, f32), zoom: (f32, f32)) -> Self {
         let space = (view.0 - LABELS).max(1.0);
         let fit = |size: f32, range: std::ops::RangeInclusive<f32>| {
             size.clamp(*range.start(), *range.end())
         };
-        let (columns, height, rows, highest) = match pattern.kind {
-            Kind::Steps => (steps_per_bar, BAR, pattern.steps / steps_per_bar, 0),
+        let (columns, height, rows, middle) = match pattern.kind {
+            Kind::Steps => (steps_per_bar, BAR, pattern.steps / steps_per_bar, 0.0),
             Kind::Notes => {
                 let pitches = || pattern.words.iter().flat_map(|word| word.pitches());
                 let low = i32::from(pitches().min().unwrap_or(60)) - AROUND;
                 let high = i32::from(pitches().max().unwrap_or(60)) + AROUND;
-                let more = (SEMITONES - (high - low + 1)).max(0);
-                let high = (high + more / 2).min(127);
-                let low = (low - (more - more / 2)).max(0);
-                let rows = (high - low + 1) as u32;
-                let height = fit(view.1 / rows as f32, ROW);
-                (pattern.steps, height, rows, high)
+                let shown = (high - low + 1).max(SEMITONES) as f32;
+                let height = fit(view.1 / shown, ROW);
+                let middle = (HIGHEST - high) as f32 + (high - low + 1) as f32 / 2.0;
+                (pattern.steps, height, HIGHEST as u32 + 1, middle)
             }
         };
+        let height = fit(height * zoom.1, ANY_ROW);
         Self {
             kind: pattern.kind,
             steps: pattern.steps,
             steps_per_bar,
-            width: fit(space / columns as f32, STEP),
+            width: fit(fit(space / columns as f32, STEP) * zoom.0, ANY_STEP),
             height,
             rows,
-            highest,
+            highest: HIGHEST,
             view,
+            middle: middle * height,
         }
+    }
+
+    /// The scroll that it opens at: from the start, with the notes in the
+    /// middle.
+    pub fn home(&self) -> (f32, f32) {
+        self.clamp((0.0, self.middle - self.view.1 / 2.0))
+    }
+
+    /// The step and the pitch at a point of the roll, where there is no note.
+    pub fn empty(&self, x: f32, y: f32) -> Option<(u32, u8)> {
+        if self.kind == Kind::Steps || x < LABELS || y < 0.0 {
+            return None;
+        }
+        let step = ((x - LABELS) / self.width) as u32;
+        let pitch = self.highest - (y / self.height) as i32;
+        let pitch = u8::try_from(pitch).ok()?;
+        (step < self.steps).then_some((step, pitch))
+    }
+
+    /// Whether a point on a note is at its end, where it is made longer.
+    pub fn at_end(&self, rect: Rect, x: f32) -> bool {
+        self.kind == Kind::Notes && rect.x + rect.w - x < (rect.w / 3.0).min(9.0)
+    }
+
+    /// The scroll after a zoom from `old`, with what is at `(x, y)` of the view
+    /// still there.
+    pub fn zoomed(&self, old: &Self, (x, y): (f32, f32), scroll: (f32, f32)) -> (f32, f32) {
+        let x = x - LABELS;
+        self.clamp((
+            (scroll.0 + x) / old.width * self.width - x,
+            (scroll.1 + y) / old.height * self.height - y,
+        ))
     }
 
     /// Where a word is, before any scrolling. In the roll, `pitch` says at
@@ -188,7 +228,7 @@ mod tests {
     fn a_point_on_a_note_is_that_note() {
         let song = song("notes \"a1+e2:2 . c2 .:3 a2\"");
         let pattern = song.tracks[0].pattern().unwrap();
-        let layout = Layout::new(pattern, 4, (800.0, 300.0));
+        let layout = Layout::new(pattern, 4, (800.0, 300.0), (1.0, 1.0));
         for (index, word) in pattern.words.iter().enumerate() {
             for (which, pitch) in word.pitches().enumerate() {
                 let rect = layout.rect(word.step, word.length, pitch).unwrap();
@@ -218,7 +258,7 @@ mod tests {
     fn a_cell_of_the_grid_is_its_step() {
         let song = song("steps \"x.o. X*2 ..x\"");
         let pattern = song.tracks[0].pattern().unwrap();
-        let layout = Layout::new(pattern, 4, (400.0, 200.0));
+        let layout = Layout::new(pattern, 4, (400.0, 200.0), (1.0, 1.0));
         assert_eq!(layout.rows, 2);
         for (index, word) in pattern.words.iter().enumerate() {
             let rect = layout.rect(word.step, 1, 0).unwrap();
@@ -238,31 +278,69 @@ mod tests {
         for notes in ["0 127 . .", ". . . .", "127 126 . .", "0 1 . ."] {
             let song = song(&format!("notes \"{notes}\""));
             let pattern = song.tracks[0].pattern().unwrap();
-            let layout = Layout::new(pattern, 4, (400.0, 200.0));
+            let layout = Layout::new(pattern, 4, (400.0, 200.0), (1.0, 1.0));
             let lowest = layout.highest - layout.rows as i32 + 1;
             assert!(lowest >= 0 && layout.highest <= 127, "{layout:?}");
             for word in &pattern.words {
                 for pitch in word.pitches() {
-                    assert!(layout.rect(word.step, 1, pitch).is_some(), "{notes}");
+                    let rect = layout.rect(word.step, 1, pitch).unwrap();
+                    // Without scrolling, if they all fit.
+                    let y = rect.y - layout.home().1;
+                    let far = notes == "0 127 . .";
+                    assert!(far || (0.0..200.0).contains(&y), "{notes}: {y}");
                 }
             }
         }
     }
 
     #[test]
+    fn an_empty_place_is_a_step_and_a_note() {
+        let song = song("notes \"a1:2 .:2\"");
+        let pattern = song.tracks[0].pattern().unwrap();
+        let layout = Layout::new(pattern, 4, (800.0, 300.0), (1.0, 1.0));
+        for (step, pitch) in [(0, 127), (3, 0), (2, 60)] {
+            let rect = layout.rect(step, 1, pitch).unwrap();
+            let middle = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+            assert_eq!(layout.empty(middle.0, middle.1), Some((step, pitch)));
+        }
+        assert_eq!(layout.empty(10.0, 10.0), None);
+        assert_eq!(layout.empty(LABELS + 4.1 * layout.width, 10.0), None);
+        let note = layout.rect(0, 2, 33).unwrap();
+        assert!(layout.at_end(note, note.x + note.w - 2.0));
+        assert!(!layout.at_end(note, note.x + note.w / 2.0));
+    }
+
+    #[test]
+    fn a_zoom_keeps_what_is_under_the_pointer() {
+        let song = song("notes (times 16 \"a1 . c5 .\")");
+        let pattern = song.tracks[0].pattern().unwrap();
+        let of = |zoom| Layout::new(pattern, 4, (400.0, 200.0), zoom);
+        let (old, new) = (of((1.0, 1.0)), of((2.0, 1.5)));
+        let (at, scroll) = ((200.0, 90.0), (300.0, 500.0));
+        let to = new.zoomed(&old, at, scroll);
+        let before = old.empty(at.0 + scroll.0, at.1 + scroll.1);
+        assert!(before.is_some());
+        assert_eq!(new.empty(at.0 + to.0, at.1 + to.1), before);
+        // There is an end to it.
+        assert_eq!(of((1e9, 1e9)).width, *ANY_STEP.end());
+        assert_eq!(of((0.0, 0.0)).height, *ANY_ROW.start());
+    }
+
+    #[test]
     fn it_scrolls_no_further_than_it_must() {
         let song = song("notes (times 64 \"a1 . c5 .\")");
         let pattern = song.tracks[0].pattern().unwrap();
-        let layout = Layout::new(pattern, 4, (400.0, 200.0));
+        let layout = Layout::new(pattern, 4, (400.0, 200.0), (1.0, 1.0));
         let (right, down) = layout.limits();
         assert!(right > 0.0 && down > 0.0);
         assert_eq!(layout.clamp((-5.0, 1e9)), (0.0, down));
         // What is on the screen stays where it is.
         let first = layout.rect(2, 1, 72).unwrap();
-        assert_eq!(layout.reveal(first, (0.0, 0.0)), (0.0, 0.0));
+        let home = layout.reveal(first, layout.home());
+        assert_eq!(layout.reveal(first, home), home);
         // The last one, and back: wholly in the view, clear of the names.
         let last = layout.rect(254, 1, 72).unwrap();
-        let (x, y) = layout.reveal(last, (0.0, 0.0));
+        let (x, y) = layout.reveal(last, home);
         assert!(last.x - x >= LABELS && last.x + last.w - x <= 400.0);
         let (x, _) = layout.reveal(first, (x, y));
         assert_eq!(first.x - x, LABELS);

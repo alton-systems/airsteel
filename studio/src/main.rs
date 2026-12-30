@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod engine;
+mod gesture;
 #[cfg(feature = "measure")]
 mod measure;
 mod notes;
