@@ -1,9 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A melody in a bad room gives the same notes as in a good one."""
 
+import functools
+import hashlib
+import os
 import re
+import tempfile
 import tomllib
+import unittest
 import urllib.error
+from io import BytesIO
 from pathlib import Path
 from unittest import mock
 
@@ -48,6 +54,18 @@ def bark():
     return librosa.resample(wave / np.abs(wave).max(), orig_sr=rate, target_sr=RATE)
 
 
+def needs_the_classifier(test):
+    """Asks for it only when the test runs: it may be downloaded."""
+
+    @functools.wraps(test)
+    def run(self):
+        if not events.model():
+            self.skipTest(f"no sound classifier in {events.saved()}, nor from {events.URL}")
+        test(self)
+
+    return run
+
+
 class Room(Case):
     def take(self, tune=TUNE):
         notes = [(pitch, steps, 0.3) for pitch, steps in tune]
@@ -80,6 +98,7 @@ class Room(Case):
         self.assertEqual(notes, WRITTEN)
         self.assertRegex(report, r"Room noise \d+ dB under the voice: turned down\.")
 
+    @needs_the_classifier
     def test_barks_are_ignored_and_told(self):
         wave = self.take()
         rest = BEFORE + 15 * STEP
@@ -93,12 +112,14 @@ class Room(Case):
         self.assertAlmostEqual(float(first), 1.0, delta=0.4)
         self.assertAlmostEqual(float(second), rest, delta=0.4)
 
+    @needs_the_classifier
     def test_a_voice_is_not_a_dog(self):
         # The third harmonic of an A is at 660 Hz, where many dogs bark, and
         # through a small microphone it is the loudest part of the note.
         path = self.record("tune.wav", self.take([(57, 2), (None, 2)] * 8))
         self.assertEqual(events.find(audio.load(path)), [])
 
+    @needs_the_classifier
     def test_a_whistle_is_not_an_alarm(self):
         path = self.record("tune.wav", sing([(p + 24, s, 0.3) for p, s in TUNE if p]))
         self.assertEqual(events.find(audio.load(path)), [])
@@ -122,12 +143,66 @@ class Room(Case):
         self.assertEqual(clean.hum(np.sin(2 * np.pi * 220 * t), [(0, len(t))]), [])
 
     def test_without_the_classifier_it_goes_on(self):
-        events.model.cache_clear()
+        self.other_cache(self.folder)
+        for answer in (
+            {"side_effect": urllib.error.URLError("no network")},
+            # The page of a network that blocks it.
+            {"return_value": BytesIO(b"<html>Blocked</html>")},
+        ):
+            events.model.cache_clear()
+            with mock.patch("urllib.request.urlopen", **answer), mock.patch("sys.stderr"):
+                self.assertEqual(self.melody(self.take())[0], WRITTEN)
+            self.assertFalse(events.saved().exists())
+
+    def other_cache(self, folder):
         self.addCleanup(events.model.cache_clear)
-        failed = urllib.error.URLError("no network")
-        with (
-            mock.patch.object(events, "MODEL", Path(self.folder / "none.onnx")),
-            mock.patch("urllib.request.urlopen", side_effect=failed),
+        patch = mock.patch.dict(os.environ, XDG_CACHE_HOME=str(folder))
+        patch.start()
+        self.addCleanup(patch.stop)
+        events.model.cache_clear()
+
+
+class Kept(unittest.TestCase):
+    """The classifier's file, with another in its place."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(events.model.cache_clear)
+        self.data = b"a classifier"
+        for patch in (
+            mock.patch.dict(os.environ, XDG_CACHE_HOME=folder.name),
+            mock.patch.object(events, "SHA256", hashlib.sha256(self.data).hexdigest()),
+            mock.patch("onnxruntime.InferenceSession", side_effect=lambda data, **_: data),
             mock.patch("sys.stderr"),
         ):
-            self.assertEqual(self.melody(self.take())[0], WRITTEN)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.path = Path(folder.name) / "airsteel" / events.saved().name
+
+    def model(self):
+        """What is loaded, and how many times it was downloaded for that."""
+        events.model.cache_clear()
+        with mock.patch("urllib.request.urlopen", return_value=BytesIO(self.data)) as asked:
+            return events.model(), asked.call_count
+
+    def test_it_is_downloaded_once(self):
+        self.assertEqual(self.model(), (self.data, 1))
+        self.assertEqual([one.name for one in self.path.parent.iterdir()], [self.path.name])
+        self.assertEqual(self.model(), (self.data, 0))
+
+    def test_a_damaged_one_is_downloaded_again(self):
+        self.model()
+        self.path.write_bytes(b"half")
+        self.assertEqual(self.model(), (self.data, 1))
+        self.assertEqual(self.path.read_bytes(), self.data)
+
+    def test_it_works_where_it_cannot_be_kept(self):
+        self.path.parent.write_text("a file, not a folder")
+        self.assertEqual(self.model(), (self.data, 1))
+
+    def test_where_it_is(self):
+        self.assertEqual(events.saved(), self.path)
+        for unset in ("", "relative"):
+            with mock.patch.dict(os.environ, XDG_CACHE_HOME=unset):
+                self.assertEqual(events.saved().parent, Path.home() / ".cache" / "airsteel")

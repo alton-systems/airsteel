@@ -7,9 +7,11 @@ Pitch already needs. It is downloaded on the first use; no sound is sent.
 """
 
 import hashlib
+import os
 import sys
 import urllib.request
 from functools import cache
+from http.client import HTTPException
 from itertools import groupby
 from pathlib import Path
 
@@ -18,12 +20,9 @@ import numpy as np
 
 from . import audio
 
-URL = (
-    "https://huggingface.co/mispeech/ced-tiny/resolve/"
-    "ace276d29dd0bb3f3517b0fa8cf300738c409019/model.onnx"
-)
+REVISION = "ace276d29dd0bb3f3517b0fa8cf300738c409019"
+URL = f"https://huggingface.co/mispeech/ced-tiny/resolve/{REVISION}/model.onnx"
 SHA256 = "3890f227660be71886ff48633d11a731993e0206db8a486781412c28a0873435"
-MODEL = Path(__file__).parent.parent / "models" / "ced-tiny.onnx"
 RATE = 16000
 
 # Places in AudioSet's list. A hummed tune is often taken for an instrument, and
@@ -41,27 +40,56 @@ AROUND = 0.2  # seconds, before and after a note that is heard by itself
 ENOUGH = 0.3  # of 1; and more than any voice
 
 
+def saved():
+    """Where the classifier is kept, for all the user's copies of this tool."""
+    folder = os.environ.get("XDG_CACHE_HOME", "")
+    # The specification says to ignore a relative one.
+    folder = Path(folder) if os.path.isabs(folder) else Path.home() / ".cache"
+    return folder / "airsteel" / f"ced-tiny-{REVISION[:12]}.onnx"
+
+
+def expected(data):
+    return hashlib.sha256(data).hexdigest() == SHA256
+
+
+def download():
+    """The classifier's file, or None, said, if it can't be had."""
+    print("Downloading the sound classifier, 7 MB, once", file=sys.stderr)
+    try:
+        with urllib.request.urlopen(URL, timeout=30) as answer:
+            data = answer.read()
+    except (OSError, HTTPException) as error:
+        print(f"Couldn't: {error}. Barks and such may become notes", file=sys.stderr)
+        return None
+    if not expected(data):
+        print("It isn't the expected file: not used", file=sys.stderr)
+        return None
+    return data
+
+
 @cache
 def model():
-    """The classifier, or None, said once, if it can't be had."""
+    """The classifier, or None if it can't be had."""
     import onnxruntime
 
-    if not MODEL.exists():
-        print("Downloading the sound classifier, 7 MB, once", file=sys.stderr)
+    path = saved()
+    try:
+        data = path.read_bytes()
+    except OSError:
+        data = b""
+    if not expected(data):
+        data = download()
+        if not data:
+            return None
         try:
-            with urllib.request.urlopen(URL, timeout=30) as answer:
-                data = answer.read()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            # Whole or not at all, with another of these running too.
+            part = path.with_suffix(f".{os.getpid()}.part")
+            part.write_bytes(data)
+            part.replace(path)
         except OSError as error:
-            print(f"Couldn't: {error}. Barks and such may become notes", file=sys.stderr)
-            return None
-        if hashlib.sha256(data).hexdigest() != SHA256:
-            print("It isn't the expected file: not used", file=sys.stderr)
-            return None
-        MODEL.parent.mkdir(exist_ok=True)
-        part = MODEL.with_suffix(".part")
-        part.write_bytes(data)
-        part.replace(MODEL)
-    return onnxruntime.InferenceSession(str(MODEL), providers=["CPUExecutionProvider"])
+            print(f"Couldn't keep it for the next time: {error}", file=sys.stderr)
+    return onnxruntime.InferenceSession(data, providers=["CPUExecutionProvider"])
 
 
 def listen(pieces):

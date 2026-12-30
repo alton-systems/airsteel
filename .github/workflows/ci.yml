@@ -49,6 +49,11 @@ jobs:
           pipx install uv
           uv venv --python 3.12
           uv pip sync requirements.txt
+      - name: the sound classifier, kept from the run before
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/airsteel
+          key: classifier-${{ hashFiles('tools/transcribe/airsteel_transcribe/events.py') }}
       - run: .venv/bin/python -m unittest
         working-directory: tools/transcribe
         env:

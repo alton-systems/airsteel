@@ -8,7 +8,8 @@ A prototype: record your voice, get a score that airsteel-engine plays.
 - `beat` turns a beat made with those sounds into a track for each.
 
 Everything runs on this machine: no recording leaves it. The first `melody`
-downloads a sound classifier, 7 MB, into `models/` here.
+downloads a sound classifier, 7 MB, into `~/.cache/airsteel/`, or
+`$XDG_CACHE_HOME/airsteel/`: once, for every copy of this repository.
 
 ## Set up
 
@@ -215,6 +216,8 @@ cd tools/transcribe
 
 They sing sine tones and make noise bursts, with hum, hiss and barks over some,
 and check every note and step.
+Without the sound classifier, and no network to download it, those that need it
+are skipped.
 With `AIRSTEEL_ENGINE=../../target/release/airsteel-engine` the engine also
 plays each score.
 
