@@ -72,11 +72,12 @@ async fn run(studio: &Entity<Studio>, cx: &mut AsyncWindowContext) -> Option<()>
             let _ = cx.update(|window, cx| window.dispatch_event(event, cx));
         };
         mouse(cx, down(note).to_platform_input());
-        for i in 0u32.. {
-            let turns = f64::from(i) * 0.004 / 1.5;
-            if turns * 1.5 > EACH.as_secs_f64() - 0.5 {
-                break;
-            }
+        // By the clock: past the end nobody asks for frames, and there are none
+        // to count.
+        let start = SystemTime::now();
+        let gone = || start.elapsed().unwrap_or_default();
+        while gone() + Duration::from_millis(500) < EACH {
+            let turns = gone().as_secs_f64() / 1.5;
             let up = (turns * std::f64::consts::TAU).sin() * 60.0;
             mouse(
                 cx,

@@ -63,6 +63,9 @@ Those are the engine's. The front, `-p airsteel`, has two:
 `--rate 44100` changes `render`'s sample rate. On exit `play` tells the
 latency the device reported.
 
+A window with the score's code, its piano roll and its step grid, all lit as
+they play, is in [`studio/`](studio/README.md).
+
 To write a score with your voice, humming a melody or beatboxing, there is a
 prototype in [`tools/transcribe/`](tools/transcribe/README.md).
 
@@ -167,7 +170,7 @@ the machine at rest, and `AIRSTEEL_SOAK_FORCE_QUANTUM=1` adds
 
 ## Tests
 
-`cargo test --workspace` needs no audio device. It checks that notes start, end and
+The studio's are apart, in `studio/`. `cargo test --workspace` needs no audio device. It checks that notes start, end and
 swap on the exact frame, that swaps and stops don't click, and that the
 audio callback never allocates, and it fuzzes the parsers and the
 scheduler ([`docs/fuzzing.md`](docs/fuzzing.md)).

@@ -111,8 +111,8 @@ built, and what that settled, is in the amendment at the end.
 - One word can be many notes. Dragging one of the seven copies of `times`
   rewrites the word, and so moves all seven; under `transpose`, what is written
   is the note before it was moved.
-- The engine reports only the bar today. The step is new, and goes into
-  `protocol.md` when it is built.
+- The engine reported only the bar. It tells each step now, to who loads a
+  score with an `id` (`protocol.md`).
 - For 15, the transcriber has to keep the pitch curve and its doubts somewhere
   the studio can read. Its score only has comments.
 - The engine checks that a pattern is a whole number of bars. It can't see one
@@ -159,3 +159,20 @@ It is in `front/`, the crate `airsteel`. What was open, and what was chosen:
   length for all bars, so there is nothing it could mean yet; a pickup is
   written with rests.
 - **A field with a `_` is refused** in `.airs`: one name for each thing.
+
+## Amendment, 2026-12-30: the studio
+
+`studio/` uses the map, which closes 13 and 14 on its side too.
+
+- **The step that plays belongs to a score.** A save comes in at the next bar,
+  and until then the old one plays, with its own words. So a score is loaded
+  with an `id`, and the engine says it with each step.
+- **The places follow the typing.** What plays was read before the last few
+  keys, so each edit moves its places along. A word that is typed over is no
+  longer lit.
+- **A drag writes the word again, and only its pitch**: `c4:2@90` becomes
+  `d4:2@90`, and one note of a chord moves alone. A name stays a name, with
+  its flats or sharps, and a number a number. All the copies of `times` move
+  with it, as said above.
+- **A note with no place** in the file, made by `string-append`, is shown and
+  can't be dragged. The studio says why.
