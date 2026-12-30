@@ -138,7 +138,7 @@ fn the_command_prints_it() {
     let (good, printed, said) = run(&bad);
     assert!(!good && printed.is_empty());
     assert!(
-        said.contains("bad.airs: line 4, track \"snare\", bar 1: 3 steps, not 4"),
+        said.contains("bad.airs: line 4, column 45, track \"snare\", bar 1: 3 steps, not 4"),
         "{said}"
     );
 }
@@ -205,8 +205,83 @@ fn a_bar_points_at_the_string_it_came_from() {
     assert_eq!(&fill[origin.within.clone()], "x");
     let origin = &pattern(&song).playing(bar(3) + 3).origin;
     assert_eq!(origin.within, 6..7);
-    // Until Ashilla says where a string was written.
-    assert_eq!(origin.at, None);
+}
+
+/// The text of the file that a word was written as.
+fn written<'a>(source: &'a str, song: &Song, step: u64) -> Option<&'a str> {
+    let at = pattern(song).playing(step).origin.at.clone()?;
+    Some(&source[at])
+}
+
+#[test]
+fn a_word_knows_its_bytes_in_the_file() {
+    use Function::{Bars, Times};
+    let groove = ". . . x . . X . . o . . X . . .";
+    let fill = ". . . x . . X . . o X X X o X x";
+    // The same text elsewhere, before and after, is not where it came from.
+    let source = snare(
+        16,
+        &format!(
+            "; Ação: \"{groove}\"\n(define other \"{fill}\")\n\
+             (define groove \"{groove}\")\n(define fill \"{fill}\")\n\
+             (define again \"{groove}\")"
+        ),
+        "(bars (times 7 groove) fill)",
+    );
+    let song = song(&source);
+    let string = |name: &str| source.find(&format!("(define {name} \"")).unwrap() + 10 + name.len();
+    for (bar, name, way_there) in [
+        (8, "fill", vec![(Bars, 1, 2)]),
+        (3, "groove", vec![(Bars, 1, 1), (Times, 1, 3)]),
+    ] {
+        for step in 0..16 {
+            let at = string(name) + 2 * step as usize;
+            let playing = (bar - 1) * 16 + step;
+            let origin = &pattern(&song).playing(playing).origin;
+            assert_eq!(origin.at, Some(at..at + 1), "bar {bar}, step {step}");
+            assert_eq!(way(&song, playing), way_there);
+        }
+    }
+}
+
+#[test]
+fn a_place_is_kept_through_all_that_passes_a_string_on() {
+    let source = bass(
+        "(let ((a \"a1 .\") (n 2))
+           (bars (transpose 3 (times n a))
+                 (car (list \"é\\tb1:3\\n c2\"))))",
+    )
+    .replace('é', " ");
+    let read = song(&source);
+    let all: Vec<_> = [0, 1, 2, 3, 4, 7]
+        .map(|step| written(&source, &read, step).unwrap())
+        .into();
+    // After an escape too, which is longer in the file.
+    assert_eq!(all, ["a1", ".", "a1", ".", "b1:3", "c2"]);
+
+    // A string that was put together wasn't written anywhere.
+    let source = bass("(bars (string-append \"a1 . \" \". .\") \"c2:4\")");
+    let read = song(&source);
+    assert_eq!(written(&source, &read, 0), None);
+    assert_eq!(written(&source, &read, 4), Some("c2:4"));
+}
+
+/// Of the two examples, which are written with no string computed.
+#[test]
+fn every_word_of_the_examples_has_its_place() {
+    for file in ["examples/tamborzao.airs", "examples/trap-hats.airs"] {
+        let source = read(file);
+        for track in song(&source).tracks {
+            for field in &track.fields {
+                let Value::Pattern(pattern) = &field.value else {
+                    continue;
+                };
+                for word in &pattern.words {
+                    assert_eq!(source[word.origin.at.clone().unwrap()], word.text());
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -278,6 +353,132 @@ fn a_bar_of_the_wrong_length_is_told_by_track_and_bar() {
     }
     // Half a bar, twice, is a whole one.
     assert_eq!(plain(&snare(4, "", "(times 2 \"x.\")")), "x . x .");
+}
+
+/// The line and the column of the `¶` in a source, and the source without it.
+fn marked(source: &str) -> (String, usize, usize) {
+    let before = source.split('¶').next().unwrap();
+    let line = before.lines().count();
+    let column = before.lines().last().unwrap().chars().count() + 1;
+    (source.replacen('¶', "", 1), line, column)
+}
+
+#[test]
+fn a_mistake_is_reported_where_it_was_written() {
+    let drum = |before: &str, steps: &str| {
+        snare(4, before, steps).replace("(track", "; far\n; from it\n(track")
+    };
+    let line = |before: &str, notes: &str| {
+        drum(before, notes)
+            .replace("\"snare\") (steps", "\"synth\") (notes")
+            .replace("\"snare\"", "\"line\"")
+    };
+    for (source, bar, says) in [
+        // The engine's to say, by the step.
+        (
+            drum(
+                "(define good \"x...\")\n(define f \"x.¶qx\")",
+                "(bars (times 7 good) f)",
+            ),
+            8,
+            "\"q\" at step 31: a step is",
+        ),
+        (
+            drum("(define f \"é\")(define g \"x. ¶x*9 .\")", "(times 2 g)"),
+            1,
+            "\"x*9\" at step 3",
+        ),
+        (
+            line(
+                "(define f \"a1:3 ¶a1@200\")",
+                "(bars \"a1:4\" (transpose 2 f))",
+            ),
+            2,
+            "\"b1@200\" at step 8: the intensity",
+        ),
+        (
+            line("(define f \"a1 a1 a1+c2 ¶a1+33\")", "f"),
+            1,
+            "\"a1+33\" at step 4: the same note",
+        ),
+        // The front's.
+        (
+            line("(define f \"a1:3 ¶h2\")", "(bars \"a1:4\" f)"),
+            2,
+            "\"h2\": a note is a name",
+        ),
+        (
+            line(
+                "(define f \"\n  a1:2\n  é ¶a8:2\")"
+                    .replace("é ", "")
+                    .as_str(),
+                "(transpose 40 f)",
+            ),
+            1,
+            "moved +40 semitones",
+        ),
+        (
+            line("(define f \"a1:200 ¶a1:200\")", "f"),
+            51,
+            "over 64 bars",
+        ),
+        (
+            drum("(define f ¶\"\")", "(bars \"x...\" f)"),
+            2,
+            "an empty pattern",
+        ),
+        // The first word of the bar that is wrong.
+        (
+            drum(
+                "(define good \"x...\") (define f \"¶x..\")",
+                "(bars (times 7 good) f)",
+            ),
+            8,
+            "3 steps",
+        ),
+        (
+            drum("(define f \"x... .... ¶x.\")", "f"),
+            3,
+            "2 steps, not 4, if",
+        ),
+    ] {
+        let (source, line, column) = marked(&source);
+        let e = error(&source);
+        assert_eq!(
+            (e.line, e.column, e.bar),
+            (Some(line), Some(column), Some(bar)),
+            "{e}\n{source}"
+        );
+        assert!(e.track.is_some() && e.message.contains(says), "{e}");
+    }
+    // Slides: the engine lets only a `mono` track have them. Not the first
+    // `a1~`, which is right.
+    let (source, line, column) = marked(
+        "(tempo 120)\n(steps-per-bar 4)\n(define f \"a1~ a1 ¶a1~ .\")\n\
+         (track \"b\" (instrument \"synth\") (mono #t) (notes f))",
+    );
+    let e = error(&source);
+    assert_eq!((e.line, e.column), (Some(line), Some(column)), "{e}");
+
+    // Outside a pattern: what a function refused.
+    for (source, says) in [
+        ("(define n ¶0)\n\n(times n \"x\")", "a number from 1, not 0"),
+        ("(define n ¶0.5)\n(transpose n \"a1\")", "whole semitones"),
+        ("(bars \"x\"\n  ¶33)", "takes patterns, not 33"),
+        ("(track ¶808 (instrument \"kick\"))", "a string, not 808"),
+        (
+            "(define gain ¶\"loud\")\n(track \"a\" (gain (+ gain 1)))",
+            "loud",
+        ),
+    ] {
+        let (source, line, column) = marked(source);
+        let e = error(&source);
+        assert_eq!((e.line, e.column), (Some(line), Some(column)), "{e}");
+        assert!(e.message.contains(says), "{e}");
+    }
+    // One that was computed: the line of its form.
+    let e = error(&snare(4, "", "(string-append \"x.\" \"q.\")"));
+    assert_eq!((e.line, e.column, e.bar), (Some(4), None, Some(1)), "{e}");
 }
 
 #[test]

@@ -7,31 +7,35 @@
 (define (%add item)
   (map-set! state '%items (cons item (map-ref state '%items '()))))
 
+; Vectors, all the way down: the front asks where each value in here was
+; written by its position, and in a list that is a walk.
 (define (%take)
   (let ((items (map-ref state '%items '())))
     (map-set! state '%items '())
-    (reverse items)))
+    (list->vector (reverse items))))
 
 (define (%use function args)
   (let ((id (map-ref state '%uses 0)))
     (map-set! state '%uses (+ id 1))
-    (%add (list 'use function args))
+    (%add (vector 'use function (list->vector args)))
     (vector '%pattern id)))
 
 (define (bars . patterns) (%use 'bars patterns))
 (define (times . args) (%use 'times args))
 (define (transpose . args) (%use 'transpose args))
 
-(define (tempo . value) (%add (list 'setting 'tempo value)))
-(define (steps-per-bar . value) (%add (list 'setting 'steps-per-bar value)))
-(define (beats-per-bar . value) (%add (list 'setting 'beats-per-bar value)))
-(define (swing . value) (%add (list 'setting 'swing value)))
+(define (%setting name value)
+  (%add (vector 'setting name (list->vector value))))
+(define (tempo . value) (%setting 'tempo value))
+(define (steps-per-bar . value) (%setting 'steps-per-bar value))
+(define (beats-per-bar . value) (%setting 'beats-per-bar value))
+(define (swing . value) (%setting 'swing value))
 
 ; A macro, so that a field needs no function of its own: its name may be
 ; anything, and the front says what is wrong with it.
 (define-syntax track
   (syntax-rules ()
     ((_ name (field value ...) ...)
-     (%add (list 'track name (list 'field value ...) ...)))
+     (%add (vector 'track name (vector 'field value ...) ...)))
     ((_ other ...)
      (error "a track is written (track \"name\" (field value) ...)"))))

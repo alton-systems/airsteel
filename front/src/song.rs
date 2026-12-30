@@ -8,9 +8,9 @@ use airsteel_engine::score::{MAX_STEPS_PER_BAR, Score};
 use ashilla::Data;
 use serde_json::{Map, json};
 
-use crate::error::Error;
-use crate::eval::{Evaluated, Form, RawField, evaluate};
-use crate::pattern::{Arg, Kind, Made, Pattern};
+use crate::error::{Error, Wrong};
+use crate::eval::{Evaluated, Form, Found, RawField, evaluate};
+use crate::pattern::{Arg, Kind, Made, Pattern, Word};
 
 #[derive(Debug)]
 pub struct Song {
@@ -64,28 +64,29 @@ impl Song {
             message: "the score needs (steps-per-bar 16), or another number".into(),
             ..Error::default()
         })?;
-        let tracks: Vec<Track> = tracks
-            .into_iter()
-            .map(|raw| {
-                let mut fields = Vec::new();
-                for field in raw.fields {
-                    let field =
-                        Field::new(field, &fields, &made, steps_per_bar).map_err(|e| Error {
-                            track: Some(raw.name.clone()),
-                            bar: e.bar,
-                            ..raw.form.error(e.message)
-                        })?;
-                    fields.push(field);
-                }
-                Ok(Track {
-                    name: raw.name,
-                    fields,
-                    form: raw.form,
+        let tracks: Vec<Track> =
+            tracks
+                .into_iter()
+                .map(|raw| {
+                    let mut fields = Vec::new();
+                    for field in raw.fields {
+                        let field = Field::new(field, &fields, &made, steps_per_bar, source)
+                            .map_err(|e| Error {
+                                track: Some(raw.name.clone()),
+                                bar: e.bar,
+                                ..raw.form.error(e.message).at(source, e.at)
+                            })?;
+                        fields.push(field);
+                    }
+                    Ok(Track {
+                        name: raw.name,
+                        fields,
+                        form: raw.form,
+                    })
                 })
-            })
-            .collect::<Result<_, Error>>()?;
+                .collect::<Result<_, Error>>()?;
         let score = Score::from_json(json(&taken, &tracks))
-            .map_err(|message| from_engine(&message, source, &tracks))?;
+            .map_err(|message| from_engine(&message, source, &tracks, steps_per_bar))?;
         Ok(Self {
             settings: taken,
             tracks,
@@ -153,7 +154,7 @@ fn to_object(fields: &[Field]) -> Map<String, serde_json::Value> {
 
 /// The same rule, the other way. In the file a field never has a `_`, so a
 /// name that has one, and isn't in the file, is a field of the engine's.
-fn from_engine(message: &str, source: &str, tracks: &[Track]) -> Error {
+fn from_engine(message: &str, source: &str, tracks: &[Track], steps_per_bar: u32) -> Error {
     let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut translated = String::new();
     let mut rest = message;
@@ -176,9 +177,19 @@ fn from_engine(message: &str, source: &str, tracks: &[Track]) -> Error {
         Some((track, translated.strip_prefix(&label)?.to_owned()))
     });
     match which {
-        Some((track, message)) => Error {
-            track: Some(track.name.clone()),
-            ..track.form.error(message)
+        Some((track, message)) => match track.wrong_word(&message) {
+            Some((word, what)) => Error {
+                track: Some(track.name.clone()),
+                bar: Some(word.step / steps_per_bar + 1),
+                ..track
+                    .form
+                    .error(format!("{:?}{what}", word.text()))
+                    .at(source, word.origin.start())
+            },
+            None => Error {
+                track: Some(track.name.clone()),
+                ..track.form.error(message)
+            },
         },
         None => Error {
             message: translated,
@@ -187,15 +198,22 @@ fn from_engine(message: &str, source: &str, tracks: &[Track]) -> Error {
     }
 }
 
-/// What is wrong with a field, and the bar if it is in a pattern.
-struct WrongField {
-    message: String,
-    bar: Option<u32>,
-}
-
-impl From<String> for WrongField {
-    fn from(message: String) -> Self {
-        Self { message, bar: None }
+impl Track {
+    /// The word that a message of the engine's is about, and what it says of
+    /// it. It starts with the word, in quotes, ` at step 5: `.
+    fn wrong_word<'a>(&self, message: &'a str) -> Option<(&Word, &'a str)> {
+        if !message.starts_with(['"', '\'']) {
+            return None;
+        }
+        let (word, rest) = message.split_once(" at step ")?;
+        let (step, _) = rest.split_once(": ")?;
+        let step = step.parse::<u32>().ok()?.checked_sub(1)?;
+        let pattern = self.fields.iter().find_map(|field| match &field.value {
+            Value::Pattern(pattern) => Some(pattern),
+            Value::Plain(_) => None,
+        })?;
+        let found = pattern.words.iter().find(|word| word.step == step)?;
+        Some((found, &message[word.len()..]))
     }
 }
 
@@ -205,7 +223,8 @@ impl Field {
         before: &[Self],
         made: &[Made],
         steps_per_bar: u32,
-    ) -> Result<Self, WrongField> {
+        source: &str,
+    ) -> Result<Self, Wrong> {
         let kind = match raw.name.as_str() {
             "steps" => Kind::Steps,
             "notes" => Kind::Notes,
@@ -213,12 +232,8 @@ impl Field {
         };
         let value = raw.only_value(before)?;
         let pattern = Arg::new(value, made.len())
-            .ok_or_else(|| format!("`{}` takes a pattern, not {value}", raw.name))?;
-        let pattern =
-            Pattern::expand(&pattern, made, kind, steps_per_bar).map_err(|wrong| WrongField {
-                bar: Some(wrong.bar),
-                message: wrong.message,
-            })?;
+            .ok_or_else(|| format!("`{}` takes a pattern, not {}", raw.name, value.data))?;
+        let pattern = Pattern::expand(source, &pattern, made, kind, steps_per_bar)?;
         Ok(Self {
             name: raw.name,
             value: Value::Pattern(pattern),
@@ -226,7 +241,7 @@ impl Field {
     }
 
     fn plain(raw: RawField, before: &[Self]) -> Result<Self, String> {
-        let value = raw.only_value(before)?.clone();
+        let value = raw.only_value(before)?.data.clone();
         match value {
             Data::Int(_) | Data::Ratio(_) | Data::Bool(_) | Data::Str(_) => Ok(Self {
                 name: raw.name,
@@ -251,7 +266,7 @@ impl Field {
 }
 
 impl RawField {
-    fn only_value(&self, before: &[Field]) -> Result<&Data, String> {
+    fn only_value(&self, before: &[Field]) -> Result<&Found, String> {
         let name = &self.name;
         if name.contains('_') {
             let right = name.replace('_', "-");

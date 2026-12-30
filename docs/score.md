@@ -323,15 +323,20 @@ together:
 | `(times 4 p)` | the pattern, four times. Half a bar twice is a bar |
 | `(transpose -2 p)` | the notes moved by whole semitones. Only in `notes` |
 
-**A bar of the wrong length is an error**, which names the track and the bar:
+**A bar of the wrong length is an error**, which names the track and the bar, and
+points at where it was written, here in `fill`:
 
 ```text
-beat.airs: line 6, track "snare", bar 8: pattern 2 of `bars`: 15 steps, not 16: ". . . x . . X . . o X X X o X"
+beat.airs: line 5, column 17, track "snare", bar 8: pattern 2 of `bars`: 15 steps, not 16: ". . . x . . X . . o X X X o X"
 ```
 
 Write a string for each bar, and `bars` around them: in one long string, a bar
 that is short and one that is long make up for each other, and nobody can tell.
 A pickup is a whole bar that starts with rests.
+
+A wrong word is told the same way, by its own line and column. Only a string
+that the score computes was written nowhere: then the line is where the track
+starts.
 
 **The rest of Ashilla** is there too: `define`, `let`, `lambda`, `for-each`
 ([the language](https://github.com/alton-systems/ashilla/blob/main/docs/language.md)).
