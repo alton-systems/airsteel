@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# A tamborzão, with an 808 under it as in funk automotivo.
+#
+# Kick, toms and congas are on the steps of DJ Luciano Oliveira's loop of
+# 1998, as Carlos Palombini wrote them down in "Do volt-mix ao tamborzão",
+# 2016, figure 6: https://seer.unirio.br/simpom/article/download/5598/5055/28068
+tempo = 130
+steps_per_bar = 16
+
+[[track]]
+name = "kick"
+instrument = "kick"
+drive = 2
+gain = 0.53
+steps = "X . . . . . X . . . X . . . . ."
+
+[[track]]
+name = "toms"
+instrument = "synth"
+wave = "sine"
+mono = true
+pitch_drop = 7
+pitch_time = 0.09
+decay = 0.22
+sustain = 0
+gain = 0.33
+# Louder on the third, and louder still on the fourth, the low one.
+notes = "50:4@80 50:4@80 50:4@105 45:4@127"
+
+[[track]]
+name = "congas"
+instrument = "synth"
+wave = "sine"
+pitch_drop = 5
+pitch_time = 0.02
+decay = 0.09
+sustain = 0
+gain = 0.29
+pan = -0.25
+# "Pa-pá", two slaps, and then the low one, open.
+notes = ".:3 69 .:2 69 .:5 60:2 60:2"
+
+[[track]]
+name = "snare"
+instrument = "snare"
+gain = 0.43
+steps = """
+. . . x . . X . . o . . X . . .
+. . . x . . X . . o . . X . o x
+"""
+
+[[track]]
+name = "hat"
+instrument = "hat"
+swing = 54
+gain = 0.39
+pan = 0.3
+steps = "x o X o x o X o x o X o x o X o"
+
+[[track]]
+name = "808"
+instrument = "synth"
+wave = "sine"
+mono = true
+glide = 0.09
+pitch_drop = 19
+pitch_time = 0.05
+decay = 0.7
+sustain = 0.35
+release = 0.05
+drive = 9
+duck = "kick"
+duck_amount = 0.75
+duck_release = 0.14
+gain = 0.31
+notes = """
+33:3@110 33:3@80 33:4@110 33:2~ 36:4
+33:3@110 33:3@80 31:4@110~ 28:6
+"""

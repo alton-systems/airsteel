@@ -38,6 +38,7 @@ too, which takes ALSA's sound to it.
 ```sh
 cargo run --release -- play examples/drums.toml
 cargo run --release -- play examples/bass.toml
+cargo run --release -- play examples/tamborzao.toml
 ```
 
 Now change the file in an editor and save: the change comes in at the next
