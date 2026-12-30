@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::clock::StepLength;
 use crate::sample::{Sample, SampleBank};
-use crate::score::{Adsr, Instrument, Note, Score, Tempo, Wave};
+use crate::score::{Adsr, Instrument, Note, Score, Swing, Tempo, Wave};
 
 #[derive(Debug)]
 pub struct Program {
@@ -21,6 +21,7 @@ pub struct ProgramTrack {
     pub sound: Sound,
     pub left: f32,
     pub right: f32,
+    pub swing: Swing,
     pattern_steps: u32,
     notes: Vec<Note>,
 }
@@ -58,6 +59,7 @@ impl Program {
                     sound,
                     left: track.gain * angle.cos(),
                     right: track.gain * angle.sin(),
+                    swing: track.swing,
                     pattern_steps: track.pattern_steps,
                     notes: track.notes.clone(),
                 })

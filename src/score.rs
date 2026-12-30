@@ -17,6 +17,8 @@ pub const MAX_CHORD: usize = 8;
 pub const MIN_TEMPO: f64 = 20.0;
 pub const MAX_TEMPO: f64 = 400.0;
 pub const MAX_GAIN: f64 = 2.0;
+pub const MIN_SWING: f64 = 50.0;
+pub const MAX_SWING: f64 = 75.0;
 pub const MAX_ENVELOPE_SECONDS: f64 = 10.0;
 /// As MIDI has it.
 pub const MAX_VELOCITY: u32 = 127;
@@ -43,6 +45,28 @@ impl Tempo {
     }
 }
 
+/// How long the first step of a pair lasts, in thousandths of a percent of
+/// the pair. An integer, as [`Tempo`] is, and for the same reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Swing(u32);
+
+impl Swing {
+    pub const STRAIGHT: Self = Self(50_000);
+
+    pub fn from_percent(percent: f64) -> Result<Self, String> {
+        if !(MIN_SWING..=MAX_SWING).contains(&percent) {
+            return Err(format!(
+                "`swing` must be between {MIN_SWING} (straight) and {MAX_SWING}, not {percent}"
+            ));
+        }
+        Ok(Self((percent * 1000.0).round() as u32))
+    }
+
+    pub const fn milli_percent(self) -> u32 {
+        self.0
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Score {
     pub tempo: Tempo,
@@ -57,6 +81,8 @@ pub struct Track {
     pub gain: f32,
     /// -1 is left, 0 the centre, 1 right.
     pub pan: f32,
+    /// Its own, or the score's.
+    pub swing: Swing,
     /// How many steps before the pattern repeats: whole bars.
     pub pattern_steps: u32,
     /// In order of `step`.
@@ -106,6 +132,7 @@ struct RawScore {
     tempo: f64,
     steps_per_bar: u32,
     beats_per_bar: Option<u32>,
+    swing: Option<f64>,
     #[serde(default, rename = "track")]
     tracks: Vec<RawTrack>,
 }
@@ -117,6 +144,7 @@ struct RawTrack {
     instrument: RawInstrument,
     gain: Option<f64>,
     pan: Option<f64>,
+    swing: Option<f64>,
     steps: Option<String>,
     notes: Option<String>,
     wave: Option<Wave>,
@@ -167,6 +195,10 @@ impl RawScore {
                 "beats_per_bar must be between 1 and {MAX_BEATS_PER_BAR}, not {beats_per_bar}"
             ));
         }
+        let swing = match self.swing {
+            Some(percent) => Swing::from_percent(percent)?,
+            None => Swing::STRAIGHT,
+        };
         if self.tracks.len() > MAX_TRACKS {
             return Err(format!(
                 "{} tracks, but at most {MAX_TRACKS} fit",
@@ -182,7 +214,7 @@ impl RawScore {
                     Some(name) => format!("track {} ({name})", i + 1),
                     None => format!("track {}", i + 1),
                 };
-                raw.check(steps_per_bar)
+                raw.check(steps_per_bar, swing)
                     .map_err(|e| format!("{label}: {e}"))
             })
             .collect::<Result<_, _>>()?;
@@ -196,7 +228,7 @@ impl RawScore {
 }
 
 impl RawTrack {
-    fn check(self, steps_per_bar: u32) -> Result<Track, String> {
+    fn check(self, steps_per_bar: u32, swing: Swing) -> Result<Track, String> {
         let is_synth = self.instrument == RawInstrument::Synth;
         // A field that does nothing here is a mistake worth telling.
         for (name, given, belongs) in [
@@ -261,6 +293,7 @@ impl RawTrack {
             instrument,
             gain: within("gain", self.gain.unwrap_or(0.5), 0.0, MAX_GAIN)?,
             pan: within("pan", self.pan.unwrap_or(0.0), -1.0, 1.0)?,
+            swing: self.swing.map_or(Ok(swing), Swing::from_percent)?,
             pattern_steps,
             notes,
         })
@@ -478,6 +511,22 @@ mod tests {
         for bpm in ["nan", "inf", "-120", "0", "19.9", "400.1"] {
             let e = error(&format!("tempo = {bpm}\nsteps_per_bar = 4"));
             assert!(e.contains("tempo"), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_track_swings_as_the_score_or_on_its_own() {
+        let score = Score::from_toml(
+            "tempo = 120\nsteps_per_bar = 1\nswing = 62.5\n\
+             [[track]]\ninstrument = \"hat\"\nsteps = \"x\"\n\
+             [[track]]\ninstrument = \"hat\"\nsteps = \"x\"\nswing = 50",
+        )
+        .unwrap();
+        let swings: Vec<u32> = score.tracks.iter().map(|t| t.swing.0).collect();
+        assert_eq!(swings, [62_500, 50_000]);
+        for swing in ["49.9", "75.1", "nan", "-60"] {
+            let e = error(&format!("tempo = 120\nsteps_per_bar = 4\nswing = {swing}"));
+            assert!(e.contains("`swing`"), "{e}");
         }
     }
 

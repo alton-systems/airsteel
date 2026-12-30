@@ -116,6 +116,15 @@ pub fn wav(name: &str, rate: u32, samples: &[f32]) -> String {
     name.to_owned()
 }
 
+/// The frame an off step plays on, with a swing in thousandths of a percent:
+/// that share of the pair, which starts on `step - 1`.
+pub fn swung_frame_of(step: u64, swing: u64, rate: u32, tempo: u64, beats: u64, steps: u64) -> u64 {
+    assert_eq!(step % steps % 2, 1);
+    let pairs = u128::from(step - 1) * 100_000 + 2 * u128::from(swing);
+    let num = pairs * 60_000 * u128::from(beats) * u128::from(rate);
+    (num / (u128::from(tempo) * u128::from(steps) * 100_000)) as u64
+}
+
 /// The frame a step starts on, worked out apart from the engine.
 pub fn frame_of(step: u64, rate: u32, milli_bpm: u64, beats: u64, steps: u64) -> u64 {
     let num = u128::from(step) * 60_000 * u128::from(beats) * u128::from(rate);

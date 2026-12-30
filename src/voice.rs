@@ -12,9 +12,10 @@ use fundsp::prelude::{
     AudioNode, Envelope, FixedSvf, HighpassMode, Noise, PolySaw, PolySquare, Sine, SvfParams,
 };
 
-use crate::program::Sound;
+use crate::clock::StepTime;
+use crate::program::{ProgramTrack, Sound};
 use crate::sample::Sample;
-use crate::score::{Adsr, Wave};
+use crate::score::{Adsr, Note, Swing, Wave};
 
 pub const VOICES: usize = 64;
 
@@ -55,13 +56,13 @@ impl VoicePool {
     }
 
     /// A step begins: notes that have lasted their steps are released.
-    pub fn step(&mut self) {
+    pub fn step(&mut self, time: &StepTime) {
         for voice in &mut self.voices {
-            voice.step();
+            voice.step(time);
         }
     }
 
-    pub fn start(&mut self, sound: &Sound, pitch: u8, steps: u32, gains: [f32; 2]) {
+    pub fn start(&mut self, track: &ProgramTrack, note: &Note, gains: [f32; 2]) {
         // A free voice, or else the one least missed: on its way out
         // already, and the oldest of those.
         let Some(voice) = self
@@ -77,7 +78,7 @@ impl VoicePool {
             }
         }
         self.started += 1;
-        voice.start(sound, pitch, steps, gains, self.sample_rate);
+        voice.start(track, note, gains, self.sample_rate);
         voice.age = self.started;
     }
 
@@ -126,8 +127,12 @@ struct Voice {
     playing: Playing,
     /// Which start this was, to tell the oldest.
     age: u64,
-    /// Steps until the note is released.
+    /// Steps until the one the note is released in.
     held: u32,
+    /// Its track's: the step that ends it swings too.
+    swing: Swing,
+    /// Frames until it is released, once in that step.
+    release_in: Option<u64>,
     gains: [f32; 2],
     /// What it gave last.
     last: [f32; 2],
@@ -170,6 +175,8 @@ impl Voice {
             playing: Playing::Nothing,
             age: 0,
             held: 0,
+            swing: Swing::STRAIGHT,
+            release_in: None,
             gains: [0.0; 2],
             last: [0.0; 2],
             stopping: false,
@@ -210,8 +217,10 @@ impl Voice {
         self.adsr.stage == Stage::Release
     }
 
-    fn start(&mut self, sound: &Sound, pitch: u8, steps: u32, gains: [f32; 2], rate: f32) {
-        self.held = steps;
+    fn start(&mut self, track: &ProgramTrack, note: &Note, gains: [f32; 2], rate: f32) {
+        self.held = note.length;
+        self.swing = track.swing;
+        self.release_in = None;
         self.gains = gains;
         self.last = [0.0; 2];
         self.stopping = false;
@@ -223,14 +232,14 @@ impl Voice {
         // Below half the sample rate, however low that is.
         let cutoff = |hz: f32| hz.min(rate * 0.4);
         let mut drum = |seconds: f32| self.frames_left = (seconds * rate).ceil() as u32;
-        self.playing = match sound {
+        self.playing = match &track.sound {
             Sound::Synth { wave, envelope } => {
                 self.adsr = AdsrRamp::new(envelope, rate);
                 self.saw.reset();
                 self.square.reset();
                 Playing::Synth {
                     wave: *wave,
-                    hz: 440.0 * ((f32::from(pitch) - 69.0) / 12.0).exp2(),
+                    hz: 440.0 * ((f32::from(note.pitch) - 69.0) / 12.0).exp2(),
                 }
             }
             Sound::Kick => {
@@ -259,17 +268,25 @@ impl Voice {
         };
     }
 
-    fn step(&mut self) {
+    fn step(&mut self, time: &StepTime) {
         if self.held > 0 {
             self.held -= 1;
             if self.held == 0 {
-                self.adsr.release();
+                self.release_in = Some(time.delay(self.swing));
             }
         }
     }
 
     /// The next frame, or `None` once it has ended and is free again.
     fn next(&mut self) -> Option<[f32; 2]> {
+        match &mut self.release_in {
+            Some(0) => {
+                self.release_in = None;
+                self.adsr.release();
+            }
+            Some(frames) => *frames -= 1,
+            None => {}
+        }
         let frame = self.sound().filter(|_| self.fade > 0.0);
         let Some([left, right]) = frame else {
             self.playing = Playing::Nothing;
@@ -390,6 +407,9 @@ impl AdsrRamp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::program::Program;
+    use crate::sample::SampleBank;
+    use crate::score::Score;
 
     #[test]
     fn the_adsr_goes_through_its_levels() {
@@ -417,10 +437,15 @@ mod tests {
 
     #[test]
     fn the_pool_never_overflows() {
+        let score = "tempo = 60\nsteps_per_bar = 1\n\
+                     [[track]]\ninstrument = \"kick\"\nsteps = \"x\"";
+        let mut bank = SampleBank::new(48_000, std::path::PathBuf::new());
+        let program = Program::new(&Score::from_toml(score).unwrap(), &mut bank).unwrap();
+        let kick = &program.tracks[0];
         let mut pool = VoicePool::new(48_000);
         let mut out = [[0.0; 2]; 16];
         for i in 0..1_000 {
-            pool.start(&Sound::Kick, 60, 1, [0.1; 2]);
+            pool.start(kick, &kick.notes_at(0)[0], [0.1; 2]);
             assert_eq!(pool.sounding(), VOICES.min(i + 1));
             if i % 10 == 0 {
                 pool.render(&mut out);

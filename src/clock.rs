@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! When each step starts, to the frame, with no drift.
 
-use crate::score::Tempo;
+use crate::score::{Swing, Tempo};
 
 /// How long one step lasts, in frames, as an exact fraction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +23,30 @@ impl StepLength {
     pub fn frames(self, steps: u64) -> u64 {
         let frames = u128::from(steps) * u128::from(self.num) / u128::from(self.den);
         u64::try_from(frames).unwrap_or(u64::MAX)
+    }
+}
+
+/// The step that has just started, to tell when its notes do.
+#[derive(Debug, Clone, Copy)]
+pub struct StepTime {
+    /// The second of a pair: the one that swings.
+    off: bool,
+    length: StepLength,
+    /// The part of a frame the step really starts after its first one.
+    part: u64,
+}
+
+impl StepTime {
+    /// How many frames into the step a track with this swing plays. Counted
+    /// from the exact start, so that it rounds only once.
+    pub fn delay(&self, swing: Swing) -> u64 {
+        const HALF: u64 = Swing::STRAIGHT.milli_percent() as u64;
+        if !self.off {
+            return 0;
+        }
+        // The pair is two steps long, and this step starts at its half.
+        let late = u64::from(swing.milli_percent()) - HALF;
+        (self.part * HALF + self.length.num * late) / (self.length.den * HALF)
     }
 }
 
@@ -48,8 +72,9 @@ impl Clock {
         self.frames_left -= frames;
     }
 
-    /// A step starts now and lasts `length`.
-    pub fn start_step(&mut self, length: StepLength) {
+    /// A step starts now and lasts `length`. `off` if it is the second of a
+    /// pair.
+    pub fn start_step(&mut self, length: StepLength, off: bool) -> StepTime {
         debug_assert_eq!(self.frames_left, 0);
         if self.part_of != length.den {
             // The tempo changed: the same part of a frame, over the new
@@ -60,9 +85,15 @@ impl Clock {
             };
             self.part_of = length.den;
         }
+        let time = StepTime {
+            off,
+            length,
+            part: self.part,
+        };
         let total = self.part + length.num;
         self.frames_left = total / length.den;
         self.part = total % length.den;
+        time
     }
 }
 
@@ -84,7 +115,7 @@ mod tests {
                             / (u128::from(tempo.milli_bpm()) * u128::from(steps));
                         assert_eq!(u128::from(length.frames(k as u64)), exact);
                         assert_eq!(frame, exact, "step {k} at {bpm} BPM, {rate} Hz");
-                        clock.start_step(length);
+                        let _ = clock.start_step(length, false);
                         assert!(clock.frames_left() > 0);
                         frame += u128::from(clock.frames_left());
                         clock.advance(clock.frames_left());

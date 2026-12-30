@@ -3,13 +3,18 @@
 //! runs in the audio callback: no allocation, no lock, no I/O.
 
 use crate::program::Program;
-use crate::score::{Note, Tempo};
+use crate::score::{MAX_TRACKS, Note, Tempo};
 use crate::sequencer::{Retired, Sequencer};
 use crate::voice::VoicePool;
 
 pub struct Engine {
     sequencer: Sequencer,
     voices: VoicePool,
+    /// The step playing, counted from bar 0.
+    step: u64,
+    /// For each track, the frames until it plays this step: a swung one
+    /// plays late.
+    waiting: [Option<u64>; MAX_TRACKS],
     /// Frames rendered since the engine was made.
     frame: u64,
 }
@@ -36,6 +41,8 @@ impl Engine {
         Self {
             sequencer: Sequencer::new(sample_rate),
             voices: VoicePool::new(sample_rate),
+            step: 0,
+            waiting: [None; MAX_TRACKS],
             frame: 0,
         }
     }
@@ -50,6 +57,7 @@ impl Engine {
 
     pub fn stop(&mut self) -> Retired {
         self.voices.stop();
+        self.waiting = [None; MAX_TRACKS];
         self.sequencer.stop()
     }
 
@@ -75,15 +83,21 @@ impl Engine {
             if self.sequencer.frames_to_step() == Some(0) {
                 retire(self.start_step(&mut watch));
             }
-            let frames = match self.sequencer.frames_to_step() {
-                Some(to_step) => rest
+            self.start_notes(&mut watch);
+            let next = self.waiting.iter().copied().flatten();
+            let next = next.chain(self.sequencer.frames_to_step()).min();
+            let frames = match next {
+                Some(frames) => rest
                     .len()
-                    .min(usize::try_from(to_step).unwrap_or(usize::MAX)),
+                    .min(usize::try_from(frames).unwrap_or(usize::MAX)),
                 None => rest.len(),
             };
             let (now, later) = rest.split_at_mut(frames);
             self.voices.render(now);
             self.sequencer.advance(frames as u64);
+            for left in self.waiting.iter_mut().flatten() {
+                *left -= frames as u64;
+            }
             self.frame += frames as u64;
             rest = later;
         }
@@ -96,20 +110,32 @@ impl Engine {
         let Some(start) = self.sequencer.start_step() else {
             return Retired(None);
         };
-        let frame = self.frame;
         watch(Happening::Step {
-            frame,
+            frame: self.frame,
             bar: start.bar,
             step: start.step,
             swapped: start.swapped,
         });
-        self.voices.step();
+        self.voices.step(&start.time);
+        self.step = start.steps_since_start;
+        let tracks = self.sequencer.program().map_or(&[][..], |p| &p.tracks);
+        for (waiting, track) in self.waiting.iter_mut().zip(tracks) {
+            *waiting = Some(start.time.delay(track.swing));
+        }
+        start.retired
+    }
+
+    /// Starts the notes of the tracks whose time in the step has come.
+    fn start_notes(&mut self, watch: &mut impl FnMut(Happening)) {
+        let frame = self.frame;
         let tracks = self.sequencer.program().map_or(&[][..], |p| &p.tracks);
         for (track, playing) in tracks.iter().enumerate() {
-            for note in playing.notes_at(start.steps_since_start) {
+            if self.waiting[track].take_if(|left| *left == 0).is_none() {
+                continue;
+            }
+            for note in playing.notes_at(self.step) {
                 let gains = [playing.left, playing.right].map(|gain| gain * note.intensity);
-                self.voices
-                    .start(&playing.sound, note.pitch, note.length, gains);
+                self.voices.start(playing, note, gains);
                 watch(Happening::Note {
                     frame,
                     track,
@@ -117,6 +143,5 @@ impl Engine {
                 });
             }
         }
-        start.retired
     }
 }
