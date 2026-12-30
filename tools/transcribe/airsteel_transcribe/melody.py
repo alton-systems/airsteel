@@ -54,13 +54,16 @@ FAR = 7  # semitones over or under the range where the take spends its time
 
 Sung = namedtuple("Sung", "start end pitches certainty")  # seconds; MIDI, with fractions
 # `sung` is the pitch before it was put on a key, with the take's tuning corrected.
-Note = namedtuple("Note", "step length pitch intensity sung")
+# `start` and `end`, in seconds of the recording, are where it was sung.
+Note = namedtuple("Note", "step length pitch intensity sung start end")
 # `keys` are the likeliest, best first, or the one asked for; `scale`, the one
-# the notes were moved to, if any.
-Take = namedtuple("Take", "notes off keys scale report")
+# the notes were moved to, if any; `start`, the second when the first step is.
+Take = namedtuple("Take", "notes off keys scale start curve ignored report")
 # Notes as (start, end, pitch), in frames; the pitch at each moment of each; the
-# level at each frame; where a note is sung again; and what was cleaned and ignored, in lines.
-Heard = namedtuple("Heard", "notes exact level again report")
+# level at each frame; where a note is sung again; the exact pitch at each
+# frame, and how sure it is; what was ignored, as (what, start, end), in seconds; and
+# what was cleaned and ignored, in lines.
+Heard = namedtuple("Heard", "notes exact level again curve ignored report")
 
 
 def nearest(pitch, classes):
@@ -280,6 +283,21 @@ def by_yin(sound):
     )
 
 
+def sureness(sound, exact):
+    """How sure the pitch is at each frame, from 0 to 1: how much the sound
+    there repeats itself after one period of it."""
+    window = 1024
+    padded = np.pad(sound.astype(np.float64), 2 * window)
+    sure = np.zeros(len(exact))
+    for i, period in enumerate(np.round(audio.RATE / (440 * 2 ** ((exact - 69) / 12))).astype(int)):
+        start = 2 * window + i * HOP - (window + period) // 2
+        one = padded[start : start + window]
+        next_one = padded[start + period : start + period + window]
+        power = one @ one + next_one @ next_one
+        sure[i] = 2 * (one @ next_one) / power if power > 0 else 0
+    return np.clip(sure, 0, 1)
+
+
 def as_sung(exact, note):
     """The exact pitch at each moment of a note."""
     start, end, pitch = note
@@ -381,7 +399,7 @@ def hear(sound, shortest):
         raise Problem("no notes found: is it hummed, sung or whistled, close to the microphone?")
     loud = [float(np.median(level[a:b])) for a, b, _ in notes]
     far = outsiders(notes, loud)
-    others += [("far note", a / FRAMES, 0) for (a, *_), o in zip(notes, far) if o]
+    others += [("far note", a / FRAMES, b / FRAMES) for (a, b, _), o in zip(notes, far) if o]
     notes = [note for note, o in zip(notes, far) if not o]
 
     others.sort(key=lambda other: other[1])
@@ -406,14 +424,14 @@ def hear(sound, shortest):
     notes = sorted(notes + [note for note, dog in zip(more, dogs) if not dog])
     exact = [as_sung(pitch, note) for note in notes]
     notes = [(a, b, middle(pitches)) for (a, b, _), pitches in zip(notes, exact)]
-    return Heard(notes, exact, level, again, report)
+    return Heard(notes, exact, level, again, (pitch, sureness(sound, pitch)), others, report)
 
 
 def transcribe(sound, grid, asked=None, dynamics="compressed"):
     """The melody on the grid and in its key: a Take. `asked` is a Key to
     force, or "free" for plain semitones; without it, the key is found.
     `dynamics` is one of DYNAMICS."""
-    notes, exact, level, again, report = hear(sound, grid.step / 2)
+    notes, exact, level, again, curve, ignored, report = hear(sound, grid.step / 2)
     off = tuning(notes)
     notes = [(a, b, pitch - off) for a, b, pitch in notes]
 
@@ -441,43 +459,53 @@ def transcribe(sound, grid, asked=None, dynamics="compressed"):
         lambda one, other: one[2] == other[2] and abs(one[3] - other[3]) < ANOTHER,
     )
 
-    steps, step_of = grid.place([a / FRAMES for a, *_ in pieces])
+    steps, first = grid.place([a / FRAMES for a, *_ in pieces])
     loud = [strength(level[a:b]) for a, b, *_ in pieces]
     hard = played(loud, [(a + b) / 2 / FRAMES for a, b, *_ in pieces], dynamics)
     placed = {}
-    for (_, b, pitch, as_it_was), step, one in zip(pieces, steps, hard):
-        length = max(1, step_of(b / FRAMES) - step)
+    for (a, b, pitch, as_it_was), step, one in zip(pieces, steps, hard):
+        start, end = a / FRAMES, b / FRAMES
+        length = max(1, grid.step_of(end, first) - step)
         # Two on the same step: the louder.
         if step not in placed or one > placed[step].intensity:
-            placed[step] = Note(step, length, pitch, one, as_it_was)
+            placed[step] = Note(step, length, pitch, one, as_it_was, start, end)
     notes = [placed[step] for step in sorted(placed)]
     notes = [
         n._replace(length=min(n.length, after.step - n.step)) for n, after in zip(notes, notes[1:])
     ] + notes[-1:]
+    # The last one doesn't go over the last bar.
+    last = notes[-1]
+    room = bars(notes, grid) * grid.steps_per_bar - last.step
+    notes[-1] = last._replace(length=min(last.length, room))
     hard = [n.intensity for n in notes]
     report.append(f"Dynamics: {dynamics}, played from {min(hard)} to {max(hard)} of 127.")
-    return Take(notes, off, keys, scale, report)
+    return Take(notes, off, keys, scale, first, curve, ignored, report)
 
 
-def patterns(notes, grid):
-    """The notes as the engine writes them, a line for each bar."""
+def bars(notes, grid):
+    """How many bars the notes take."""
     bar, last = grid.steps_per_bar, notes[-1]
     end = last.step + last.length
     # A last breath less than a beat over the bar isn't worth another bar.
     line = end // bar * bar
     if last.step < line and end - line < bar / 4:
         end = line
-    bars = grid.bars(end)
-    lines = [[] for _ in range(bars)]
+    return grid.bars(end)
+
+
+def patterns(notes, grid):
+    """The notes as the engine writes them, a line for each bar."""
+    bar, count = grid.steps_per_bar, bars(notes, grid)
+    lines = [[] for _ in range(count)]
     at = 0
     for note in notes:
         rest(lines, bar, at, note.step)
-        length = min(note.length, bars * bar - note.step)
+        length = min(note.length, count * bar - note.step)
         lines[note.step // bar].append(
             f"{note.pitch}{f':{length}' if length > 1 else ''}@{note.intensity}"
         )
         at = note.step + length
-    rest(lines, bar, at, bars * bar)
+    rest(lines, bar, at, count * bar)
     return [" ".join(line) for line in lines]
 
 

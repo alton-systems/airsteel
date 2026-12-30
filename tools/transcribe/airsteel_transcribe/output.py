@@ -21,7 +21,14 @@ STARTS = {
     "score": rb'# From "[^\r\n]*", by airsteel-transcribe(?:, (sha256:\w*))?\.\r?\n',
     "model": rb'\{\s*"format": "airsteel-mouth-\d+",'
     rb'(?:\s*"written": "by airsteel-transcribe, (sha256:\w*)")?',
+    "analysis": rb'\{\s*"format": "airsteel-melody-\d+",'
+    rb'(?:\s*"written": "by airsteel-transcribe, (sha256:\w*)")?',
 }
+
+
+def beside(score):
+    """Where the analysis of a score goes: melody.toml, melody.analysis.json."""
+    return score.with_name(score.name.removesuffix(".toml") + ".analysis.json")
 
 
 def digest(unsealed):
@@ -37,24 +44,31 @@ def check(path, kind, force):
     old = path.read_bytes() if path.is_file() else b""
     start = re.match(STARTS[kind], old)
     if not start:
+        a = "an" if kind[0] in "aeiou" else "a"
         raise Problem(
-            f"{path} is not a {kind} that airsteel-transcribe wrote, so it is left as it is, "
+            f"{path} is not {a} {kind} that airsteel-transcribe wrote, so it is left as it is, "
             "even with --force. Give -o another name"
         )
     if force:
         return
-    seal = start.group(1)
-    if not seal or digest(old.replace(seal, UNSEALED.encode(), 1)) != seal.decode():
+    said = start.group(1)
+    if not said or digest(old.replace(said, UNSEALED.encode(), 1)) != said.decode():
         raise Problem(
             f"{path} was edited since airsteel-transcribe wrote it, so it is left as it is. "
             "Give -o another name, or --force to lose the edits"
         )
 
 
+def seal(text):
+    """The text with its hash in it, and the hash."""
+    of = digest(text.encode())
+    return text.replace(UNSEALED, of, 1), of
+
+
 def write(path, text, kind, force):
     """Puts the new file in place at once: who reads it, as `play` does, sees
     all of the old one or all of the new one."""
-    text = text.replace(UNSEALED, digest(text.encode()), 1)
+    text, _ = seal(text)
     # A link stays a link: what it points to is replaced.
     path = path.resolve()
     new = path.with_name(f".{path.name}.{os.getpid()}.tmp")
