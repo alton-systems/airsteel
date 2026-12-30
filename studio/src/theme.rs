@@ -38,6 +38,11 @@ pub const RECORD: u32 = 0xff5a5f;
 // Brass, `#d9a85b`, is the assistant's, and cobalt, `#7f9cf5`, the side
 // chain's. Neither is here yet.
 
+/// Around the whole window, a line of steel, brighter at the top.
+pub const EDGE: f32 = 1.0;
+/// `radius-lg`, of the window's corners when they are round.
+pub const RADIUS: f32 = 14.0;
+
 /// The wordmark, and the names of devices.
 pub const DISPLAY: &str = "Michroma";
 pub const TEXT: &str = "Inter";
@@ -49,14 +54,16 @@ const FONTS: [&[u8]; 3] = [
     include_bytes!("../assets/fonts/JetBrainsMono.ttf"),
 ];
 
-pub const LOGO: &str = "PLACEHOLDER-logo.svg";
+/// The mark, reduced from `assets/logo.png` to twice the size that the bar shows
+/// it at: GPUI has no good way to make a picture much smaller.
+pub const LOGO: &str = "logo-bar.png";
 
 /// The logo; everything else is drawn.
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        let logo = include_bytes!("../assets/PLACEHOLDER-logo.svg");
+        let logo = include_bytes!("../assets/logo-bar.png");
         Ok((path == LOGO).then_some(Cow::Borrowed(logo)))
     }
 
@@ -97,8 +104,16 @@ pub fn set(cx: &mut App) {
     if let Err(e) = cx.text_system().add_fonts(fonts) {
         eprintln!("the fonts: {e}");
     }
+    // Without one of them GPUI takes another, and says nothing.
+    let there = cx.text_system().all_font_names();
+    for font in [DISPLAY, TEXT, CODE] {
+        if !there.iter().any(|name| name == font) {
+            eprintln!("the font {font} isn't there: another takes its place");
+        }
+    }
     Theme::change(ThemeMode::Dark, None, cx);
     let theme = Theme::global_mut(cx);
+    theme.window_radius = px(RADIUS);
     theme.font_family = TEXT.into();
     theme.mono_font_family = CODE.into();
     let colours = &mut theme.colors;
@@ -125,6 +140,8 @@ pub fn set(cx: &mut App) {
     ] {
         *part = colour(is);
     }
+    // The edge is ours, inside this one: it has two colours.
+    colours.window_border = gpui::transparent_black();
     colours.selection = faint(AIR_300, 0.25);
     colours.scrollbar = gpui::transparent_black();
     let editor = &mut Arc::make_mut(&mut theme.highlight_theme).style;

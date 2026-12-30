@@ -48,6 +48,10 @@ async fn run(studio: &Entity<Studio>, cx: &mut AsyncWindowContext) -> Option<()>
     };
     cx.update(play).ok()?;
     wait(cx, 1000).await;
+    // As it is when nobody measures it: a step starts, and it draws.
+    let (cpu, started) = (cpu_seconds(), SystemTime::now());
+    wait(cx, 6000).await;
+    let cpu = (cpu_seconds() - cpu) / started.elapsed().ok()?.as_secs_f64() * 100.0;
     measure("playing, the code alone", studio, refresh, cx, async |_| ()).await?;
     cx.update(notes).ok()?;
     // Into the first track that has notes, for the roll to show it.
@@ -119,6 +123,7 @@ async fn run(studio: &Entity<Studio>, cx: &mut AsyncWindowContext) -> Option<()>
         ms(0.99),
         keys.len()
     );
+    println!("CPU, playing, drawing only what changes: {cpu:.1}%");
     cx.update(play).ok()?;
     wait(cx, 200).await;
     Some(())
