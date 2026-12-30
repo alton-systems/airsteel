@@ -269,6 +269,18 @@ fn a_word_knows_its_bytes_in_the_file() {
 }
 
 #[test]
+fn a_track_knows_its_form_and_its_pattern() {
+    let source = bass("\"a1+c2:2 . 33\"");
+    let song = song(&source);
+    let track = &song.tracks[0];
+    assert!(source[track.at()].starts_with("(track \"bass\""));
+    assert!(source[track.at()].ends_with("33\"))"));
+    let words = &track.pattern().unwrap().words;
+    let pitches: Vec<Vec<u8>> = words.iter().map(|w| w.pitches().collect()).collect();
+    assert_eq!(pitches, [vec![33, 36], vec![], vec![33]]);
+}
+
+#[test]
 fn a_place_is_kept_through_all_that_passes_a_string_on() {
     let source = bass(
         "(let ((a \"a1 .\") (n 2))

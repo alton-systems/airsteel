@@ -27,6 +27,8 @@ const MAX_DEPTH: u32 = 64;
 /// One expression at the top level of the file.
 #[derive(Debug, Clone)]
 pub struct Form {
+    /// Its bytes in the file.
+    pub at: Range<usize>,
     /// The line it starts on, from 1.
     line: usize,
     /// How it begins.
@@ -42,6 +44,7 @@ impl Form {
         }
         Self {
             line: position(source, range.start).0,
+            at: range,
             head,
         }
     }

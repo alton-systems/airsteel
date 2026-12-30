@@ -14,5 +14,5 @@ mod pattern;
 mod song;
 
 pub use error::Error;
-pub use pattern::{Function, Kind, Origin, Pattern, Through, Word};
+pub use pattern::{Function, Kind, Origin, Pattern, Through, Word, move_note};
 pub use song::{Field, Song, Track, Value};
