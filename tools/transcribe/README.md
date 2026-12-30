@@ -64,9 +64,11 @@ cargo run --release -- play ~/voice/melody.toml
   Shape its sound in the file: `wave`, `mono`, `drive`
   ([`docs/score.md`](../../docs/score.md)).
 
-"da da da" works better than "mmm": a note sung twice is told from a long one
-by the dip between them. If the whole take is out of tune by the same amount,
-that is corrected.
+**Sing "da da da", not "mmm".** The same pitch is a new note only if it is sung
+again: after a consonant, a dip of 10 dB, or a sudden one. A held note may waver
+by 8 dB and stays one note. "aa-aa" with a soft dip in it is one note too.
+
+If the whole take is out of tune by the same amount, that is corrected.
 
 ### The key
 
@@ -115,6 +117,8 @@ In this order, before and after the notes are looked for:
 6. **A note over 7 semitones away from the rest**, unless it is long and loud.
 
 With less than a second of silence in all, 2 and 3 are left out, and it says so.
+A take with no silence that starts very softly may have its start taken for the
+room: another reason for those two seconds.
 
 Leave `play` running and transcribe again to the same file: the new take comes
 in at the next bar, whole.
@@ -265,6 +269,28 @@ pitch within 60 cents and its start within 0.1 s, and no other.
 Of 20 real barks in the silence before the singing, 19 were found, and of 40
 over it, 11. In 2,072 looks, of a second each, at singing without a dog, none was
 heard.
+
+These figures are from before the rule for repeated notes, below, which adds
+about 0.02.
+
+## How a repeated note is told from a held one
+
+On the 40 recordings of vocadito, a dip of 4 dB, the first rule, cut many held
+notes. What tells the two apart best is how many of 40 bands of the spectrum
+rise at once (0.92 of area under the ROC curve), then how deep the dip is (0.86).
+
+| | Dip of 4 dB | **Now** |
+|---|---|---|
+| F-measure of the notes | 0.747 | 0.772 |
+| Repeats that nobody sang | 168 of 2,274 notes | 63 of 2,010 |
+| Real repeats found | 182 of 287 | 158 of 287 |
+| F-measure, with strong hum and hiss (20 recordings) | 0.733 | 0.748 |
+| Real repeats found, with strong hum and hiss | 89 of 141 | 62 of 141 |
+| Extra pieces in 240 synthetic held notes, wavering by 5 to 7 dB | 489 | 5 |
+
+A repeat that nobody sang is one inside a note, over 0.1 s from any start that
+either of vocadito's two musicians wrote. The price is the third line: a pitch
+sung again softly, on a vowel, is now more often one long note.
 
 ## What it uses
 

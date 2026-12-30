@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import tomllib
 import unittest
+from unittest import mock
 
 import numpy as np
 
+from airsteel_transcribe import melody
 from airsteel_transcribe.grid import Grid
 from airsteel_transcribe.key import parse
 from airsteel_transcribe.melody import Note, nearest, patterns
@@ -62,6 +64,45 @@ class Melody(Case):
             note = sing([(pitch, 1.7, 0.5)])
             wave[at : at + len(note)] = note
         self.assertEqual(self.notes(wave)[0], "57:2 60:2 64:2 62:2 60:2 57:2 55:2 57:2\n")
+
+
+class Held(Case):
+    """A note is one note, however the voice wavers, until it is sung again."""
+
+    def notes(self, wave):
+        path = self.record("tune.wav", room(wave, np.random.default_rng(1)))
+        text = self.score("melody", path, "--bpm", BPM, "--key", "free")
+        return intensities(tomllib.loads(text)["track"][0]["notes"])[0]
+
+    def sung(self, pitch, steps, deep=0, consonant=False):
+        """A voice that gets `deep` dB softer and back, 5 times a second."""
+        wave = sing([(pitch, steps, 0.4)], voice=True)
+        t = np.arange(len(wave)) / RATE
+        wave *= 10 ** (-deep * (1 - np.cos(2 * np.pi * 5 * t)) / 2 / 20)
+        if consonant:
+            count = round(0.035 * RATE)
+            burst = np.diff(np.random.default_rng(4).normal(0, 1, count + 1))
+            wave[:count] = 0.12 * burst * np.hanning(count)
+        return wave
+
+    def test_a_wavering_note_is_one(self):
+        for deep in (4, 6, 8):
+            wave = np.concatenate([self.sung(p, 8, deep) for p in (53, 58)])
+            self.assertEqual(self.notes(wave), "53:8 58:8\n", deep)
+
+    def test_a_consonant_starts_it_again(self):
+        wave = np.concatenate([self.sung(p, 4, 6, True) for p in (57, 57, 60, 60)])
+        self.assertEqual(self.notes(wave), "57:4 57:4 60:4 60:4\n")
+
+    def test_it_does_not_last_into_another_sound(self):
+        # Basic Pitch misses the short one: the F isn't there again.
+        def deaf(sound, shortest):
+            return [one for one in listen(sound, shortest) if abs(one.pitches.mean() - 57) > 1.5]
+
+        listen = melody.listen
+        wave = np.concatenate([self.sung(p, n, 0, True) for p, n in ((53, 4), (57, 2), (60, 8))])
+        with mock.patch.object(melody, "listen", deaf):
+            self.assertRegex(self.notes(wave), r"^53:[45] \.(:2)? 60")
 
 
 class Writing(unittest.TestCase):
