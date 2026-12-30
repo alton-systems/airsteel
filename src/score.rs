@@ -485,9 +485,11 @@ fn parse_notes(text: &str) -> Result<(Vec<Note>, u32), String> {
     let mut step = 0u32;
     // The last word, if it slides into the next.
     let mut tie = None;
-    let slides_nowhere = |word: &str| format!("{word:?}: `~` needs a note right after");
+    let wrong =
+        |word: &str, step: u32, what: &str| format!("{word:?} at step {}: {what}", step + 1);
+    let slides_nowhere = |(word, step)| wrong(word, step, "`~` needs a note right after");
     for word in text.split_whitespace() {
-        let bad = |what: &str| format!("{word:?}: {what}");
+        let bad = |what: &str| wrong(word, step, what);
         let (note, slides) = match word.strip_suffix('~') {
             Some(note) => (note, true),
             None => (word, false),
@@ -540,7 +542,7 @@ fn parse_notes(text: &str) -> Result<(Vec<Note>, u32), String> {
                 });
             }
         }
-        tie = slides.then_some(word);
+        tie = slides.then_some((word, step));
         step += length;
         if step > longest {
             return Err(format!("the pattern is over {longest} steps long"));
@@ -694,6 +696,15 @@ mod tests {
 
     #[test]
     fn notes_follow_one_another() {
+        for (text, says) in [
+            ("36:2 . 36@200", "\"36@200\" at step 4: the intensity"),
+            ("36~ 36 36~ .", "\"36~\" at step 3: `~` needs a note"),
+            ("36~ . 36 36~ ", "\"36~\" at step 1: `~` needs a note"),
+            (". 36:2 36~", "\"36~\" at step 4: `~` needs a note"),
+        ] {
+            let e = parse_notes(text).unwrap_err();
+            assert!(e.starts_with(says), "{text}: {e}");
+        }
         let (notes, steps) = parse_notes("36:2 . 60+64+67:4 .:2 40").unwrap();
         assert_eq!(steps, 10);
         assert_eq!(
