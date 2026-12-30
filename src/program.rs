@@ -10,6 +10,8 @@ use crate::score::{Duck, Instrument, Note, Score, Swing, Synth, Tempo};
 
 #[derive(Debug)]
 pub struct Program {
+    /// Who loaded it calls it this, to know when it plays.
+    pub id: Option<u64>,
     pub tempo: Tempo,
     pub steps_per_bar: u32,
     beats_per_bar: u32,
@@ -67,6 +69,7 @@ impl Program {
             })
             .collect::<Result<_, String>>()?;
         Ok(Self {
+            id: None,
             tempo: score.tempo,
             steps_per_bar: score.steps_per_bar,
             beats_per_bar: score.beats_per_bar,

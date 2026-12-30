@@ -64,7 +64,7 @@ pub fn play_as(
                 Err(e) => eprintln!("not reloaded, the old score plays on: {e}"),
             }
         }
-        while controller.next_bar().is_some() {}
+        while controller.next_step().is_some() {}
         if controller.free_retired() > 0 {
             bank.free_unused();
         }

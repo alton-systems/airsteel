@@ -50,9 +50,10 @@ impl Roll {
 /// What happened, and on which frame, for whoever watches a render.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Happening {
-    /// `bar` and `step` count from 0.
+    /// `bar` and `step` count from 0. `id` is the program's.
     Step {
         frame: u64,
+        id: Option<u64>,
         bar: u64,
         step: u32,
         swapped: bool,
@@ -147,6 +148,7 @@ impl Engine {
         };
         watch(Happening::Step {
             frame: self.frame,
+            id: self.sequencer.program().and_then(|p| p.id),
             bar: start.bar,
             step: start.step,
             swapped: start.swapped,

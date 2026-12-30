@@ -15,7 +15,11 @@ pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, PartialEq)]
 pub enum Request {
-    Load(Score),
+    Load {
+        score: Score,
+        /// To be told each step of it.
+        id: Option<u64>,
+    },
     Play,
     Stop,
     Tempo(Tempo),
@@ -34,6 +38,11 @@ pub enum Reply {
     Bar {
         bar: u64,
     },
+    Step {
+        id: u64,
+        bar: u64,
+        step: u32,
+    },
     Error {
         message: String,
     },
@@ -45,7 +54,7 @@ pub enum Reply {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 enum RawRequest {
-    Load { score: Value },
+    Load { score: Value, id: Option<u64> },
     Play {},
     Stop {},
     Tempo { bpm: f64 },
@@ -64,7 +73,10 @@ impl Request {
         }
         Ok(
             match serde_json::from_value(value).map_err(|e| e.to_string())? {
-                RawRequest::Load { score } => Self::Load(Score::from_json(score)?),
+                RawRequest::Load { score, id } => Self::Load {
+                    score: Score::from_json(score)?,
+                    id,
+                },
                 RawRequest::Play {} => Self::Play,
                 RawRequest::Stop {} => Self::Stop,
                 RawRequest::Tempo { bpm } => Self::Tempo(Tempo::from_bpm(bpm)?),
@@ -124,7 +136,14 @@ mod tests {
         );
         let load = r#"{"v":1,"type":"load","score":{"tempo":120,"steps_per_bar":2,
             "track":[{"instrument":"kick","steps":"x."}]}}"#;
-        assert!(matches!(parse(load), Ok(Request::Load(s)) if s.tracks.len() == 1));
+        assert!(
+            matches!(parse(load), Ok(Request::Load { score, id: None }) if score.tracks.len() == 1)
+        );
+        let load = load.replace(r#""type""#, r#""id":7,"type""#);
+        assert!(matches!(
+            parse(&load),
+            Ok(Request::Load { id: Some(7), .. })
+        ));
     }
 
     #[test]
