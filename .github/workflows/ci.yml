@@ -53,9 +53,18 @@ jobs:
           command: check licenses bans sources
       - name: every source file says its licence
         run: |
-          missing=$(git ls-files '*.rs' '*.toml' '*.yml' |
-            xargs grep -L 'SPDX-License-Identifier: GPL-3.0-or-later' || true)
+          missing=$(git ls-files '*.rs' '*.toml' '*.yml' ':!src/ported/*/*' |
+            xargs -r grep -L 'SPDX-License-Identifier: GPL-3.0-or-later' || true)
           test -z "$missing" || { echo "No SPDX line: $missing"; exit 1; }
+      # Ports of GPL-3.0-only code (docs/decisions/0002-licence.md).
+      - name: GPL-3.0-only code stays in its own folder
+        run: |
+          missing=$(git ls-files 'src/ported/*/*.rs' |
+            xargs -r grep -L 'SPDX-License-Identifier: GPL-3.0-only' || true)
+          test -z "$missing" || { echo "Not GPL-3.0-only: $missing"; exit 1; }
+          mixed=$(git ls-files '*.rs' ':!src/ported/*/*' |
+            xargs -r grep -l 'SPDX-License-Identifier: GPL-3.0-only' || true)
+          test -z "$mixed" || { echo "GPL-3.0-only outside src/ported: $mixed"; exit 1; }
 
   # Apart, so that a new advisory is a red job of its own.
   advisories:
