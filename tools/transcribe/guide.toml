@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Something to sing over, in headphones: a click on each beat, louder on the
+# first, and a low A to stay in tune with. Change the tempo and the note to
+# those of your music.
+tempo = 132
+steps_per_bar = 16
+
+[[track]]
+name = "click"
+instrument = "hat"
+gain = 0.8
+steps = "X . . . o . . . o . . . o . . ."
+
+[[track]]
+name = "drone"
+instrument = "synth"
+wave = "sine"
+attack = 0.05
+sustain = 1
+gain = 0.15
+notes = "45+57:16"

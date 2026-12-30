@@ -1,0 +1,8 @@
+# What airsteel-transcribe uses. requirements.txt is made from this: see README.md.
+basic-pitch==0.4.0
+librosa
+onnxruntime
+scikit-learn
+soundfile
+# resampy, which Basic Pitch needs, still asks for pkg_resources.
+setuptools<81
