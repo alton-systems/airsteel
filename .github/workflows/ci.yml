@@ -33,6 +33,27 @@ jobs:
           sudo prlimit --pid $$ --rtprio=98:98
           AIRSTEEL_EXPECT_REALTIME=1 cargo test --locked --test realtime
 
+  # tools/transcribe, and that the engine plays what it writes.
+  transcribe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: ALSA's headers, and ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev ffmpeg
+      - run: cargo build --locked
+      - name: its own Python
+        working-directory: tools/transcribe
+        run: |
+          pipx install uv
+          uv venv --python 3.12
+          uv pip sync requirements.txt
+      - run: .venv/bin/python -m unittest
+        working-directory: tools/transcribe
+        env:
+          AIRSTEEL_ENGINE: ${{ github.workspace }}/target/debug/airsteel-engine
+
   # The rust-version of Cargo.toml.
   msrv:
     runs-on: ubuntu-latest
@@ -53,7 +74,7 @@ jobs:
           command: check licenses bans sources
       - name: every source file says its licence
         run: |
-          missing=$(git ls-files '*.rs' '*.toml' '*.yml' ':!src/ported/*/*' |
+          missing=$(git ls-files '*.rs' '*.toml' '*.yml' '*.py' ':!src/ported/*/*' |
             xargs -r grep -L 'SPDX-License-Identifier: GPL-3.0-or-later' || true)
           test -z "$missing" || { echo "No SPDX line: $missing"; exit 1; }
       # Ports of GPL-3.0-only code (docs/decisions/0002-licence.md).

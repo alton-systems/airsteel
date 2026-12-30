@@ -23,6 +23,7 @@ src/device.rs     # cpal
 src/realtime.rs   # real-time priority for the audio thread
 src/pipewire.rs   # what we ask of PipeWire, and the sound card's rate
 src/protocol.rs, serve.rs, play.rs, render.rs, main.rs   # the interface
+tools/transcribe/ # a voice recording to a score; Python, apart from the engine
 ```
 
 ## Real-time rules
@@ -47,6 +48,7 @@ Whatever `Callback::fill` reaches (`link`, `engine`, `sequencer`,
 - Before each commit: `cargo fmt`, `cargo clippy --all-targets -- -D
   warnings`, `cargo test`. With a new dependency, `cargo deny check` too.
   After a change to the callback or the device, `tests/soak.rs` by hand.
+  For `tools/transcribe/`, its own tests (its `README.md`).
 - Only code compatible with GPL-3.0-or-later comes in, as a dependency
   (`deny.toml` has the list) or ported. Never GPL-2.0-only, nor AGPL, as
   Strudel is. GPL-3.0-only is case by case: a dependency is an exception in
