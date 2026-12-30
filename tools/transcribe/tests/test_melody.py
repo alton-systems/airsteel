@@ -101,15 +101,18 @@ class Held(Case):
         wave = np.concatenate([self.sung(p, 4, 6, True) for p in (57, 57, 60, 60)])
         self.assertEqual(self.notes(wave), "57:4 57:4 60:4 60:4\n")
 
-    def test_it_does_not_last_into_another_sound(self):
-        # Basic Pitch misses the short one: the F isn't there again.
+    def test_a_short_note_that_was_missed(self):
+        listen = melody.listen
+
         def deaf(sound, shortest):
             return [one for one in listen(sound, shortest) if abs(one.pitches.mean() - 57) > 1.5]
 
-        listen = melody.listen
         wave = np.concatenate([self.sung(p, n, 0, True) for p, n in ((53, 4), (57, 2), (60, 8))])
         with mock.patch.object(melody, "listen", deaf):
-            self.assertRegex(self.notes(wave), r"^53:[45] \.(:2)? 60")
+            self.assertRegex(self.notes(wave), r"^53:4 57:2 60:8 ")
+            # Nor does the one before last into it.
+            with mock.patch.object(melody, "missed", return_value=[]):
+                self.assertRegex(self.notes(wave), r"^53:[45] \.(:2)? 60")
 
 
 class Dynamics(Case):
