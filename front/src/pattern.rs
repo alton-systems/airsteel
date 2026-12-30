@@ -4,7 +4,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use airsteel_engine::score::MAX_BARS_PER_PATTERN;
+use airsteel_engine::score::{DEFAULT_VELOCITY, MAX_BARS_PER_PATTERN};
 
 use crate::error::Wrong;
 
@@ -113,6 +113,8 @@ pub struct Word {
     pub step: u32,
     pub length: u32,
     pub origin: Origin,
+    /// How many semitones `transpose` moved it from what is written.
+    pub shift: i32,
     /// Of a note or a chord.
     pitches: Vec<Pitch>,
     /// What is written after them, or the whole of any other word.
@@ -132,6 +134,13 @@ impl Word {
     /// A rest has none, and neither has a drum's step.
     pub fn pitches(&self) -> impl ExactSizeIterator<Item = u8> {
         self.pitches.iter().map(|pitch| pitch.midi)
+    }
+
+    /// How hard a note is played, from 1 to 127.
+    pub fn velocity(&self) -> u32 {
+        let after = self.rest.split_once('@').map(|(_, n)| n);
+        let digits = after.and_then(|n| number(n.trim_end_matches('~')));
+        digits.unwrap_or(DEFAULT_VELOCITY)
     }
 
     /// As the engine takes it, which knows only numbers.
@@ -350,6 +359,7 @@ impl Expansion<'_> {
             self.words.push(Word {
                 step: self.step,
                 length,
+                shift,
                 pitches,
                 rest,
                 origin: Origin {
@@ -469,8 +479,9 @@ fn parse_note(word: &str, shift: i32) -> Result<(Vec<Pitch>, String, u32), Strin
 
 /// `written` with its pitch number `index` moved `by` semitones, and the rest
 /// as it was: `a1+c2:4@90` to `a1+d2:4@90`. A name stays a name, with its flats
-/// or sharps, or else its chord's; and a number a number. `None` if there is no such pitch, if it would leave the 0 to 127
-/// there are, or if the chord has that note already.
+/// or sharps, or else its chord's; and a number a number. `None` if there is
+/// no such pitch, if it would leave the 0 to 127 there are, or if the chord has
+/// that note already.
 pub fn move_note(written: &str, index: usize, by: i32) -> Option<String> {
     let end = written.find([':', '@', '~']).unwrap_or(written.len());
     let (pitches, rest) = written.split_at(end);
@@ -497,6 +508,39 @@ pub fn move_note(written: &str, index: usize, by: i32) -> Option<String> {
         pitches[index] = &new;
     }
     Some(pitches.join("+") + rest)
+}
+
+/// `written`, a note or a rest, lasting `length` steps: `a1:3@90` to `a1@90`.
+pub fn with_length(written: &str, length: u32) -> String {
+    let end = written.find([':', '@', '~']).unwrap_or(written.len());
+    let (what, rest) = written.split_at(end);
+    let after = rest.find(['@', '~']).unwrap_or(rest.len());
+    match length {
+        1 => format!("{what}{}", &rest[after..]),
+        _ => format!("{what}:{length}{}", &rest[after..]),
+    }
+}
+
+/// A chord without its pitch number `index`. `None` if it has no other.
+pub fn without_pitch(written: &str, index: usize) -> Option<String> {
+    let end = written.find([':', '@', '~']).unwrap_or(written.len());
+    let (pitches, rest) = written.split_at(end);
+    let mut pitches: Vec<&str> = pitches.split('+').collect();
+    if index >= pitches.len() || pitches.len() == 1 {
+        return None;
+    }
+    pitches.remove(index);
+    Some(pitches.join("+") + rest)
+}
+
+/// The name of a note that nobody has written yet: 61 is `c#4`, or `db4`.
+pub fn name_of(midi: u8, flats: bool) -> String {
+    let accidental = if flats {
+        Accidental::Flat
+    } else {
+        Accidental::Sharp
+    };
+    note_name(midi, accidental)
 }
 
 const NOT_A_NOTE: &str = "a note is a name (a1, c#4, eb3), a number from 0 to 127, or `.`";
@@ -615,6 +659,29 @@ mod tests {
         ] {
             assert_eq!(move_note(written, index, by).as_deref(), moved, "{written}");
         }
+    }
+
+    #[test]
+    fn a_word_is_given_another_length() {
+        for (written, length, is) in [
+            ("a1:3@110~", 5, "a1:5@110~"),
+            ("a1:3@110~", 1, "a1@110~"),
+            ("a1+c2", 2, "a1+c2:2"),
+            ("a1~", 2, "a1:2~"),
+            (".:4", 1, "."),
+            (".", 4, ".:4"),
+        ] {
+            assert_eq!(with_length(written, length), is, "{written}");
+        }
+    }
+
+    #[test]
+    fn a_chord_loses_one_note() {
+        let without = |index| without_pitch("a1+c#2+e2:4@90", index);
+        assert_eq!(without(0).as_deref(), Some("c#2+e2:4@90"));
+        assert_eq!(without(2).as_deref(), Some("a1+c#2:4@90"));
+        assert_eq!(without(3), None);
+        assert_eq!(without_pitch("a1:4", 0), None);
     }
 
     #[test]
