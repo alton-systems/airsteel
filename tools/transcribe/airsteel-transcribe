@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Runs the tool with its own Python, from any folder.
+here=$(dirname "$(readlink -f "$0")")
+if [ ! -x "$here/.venv/bin/python" ]; then
+    echo "airsteel-transcribe: not set up yet. Run:" >&2
+    echo "  cd $here && uv venv --python 3.12 && uv pip sync requirements.txt" >&2
+    exit 1
+fi
+PYTHONPATH="$here" exec "$here/.venv/bin/python" -m airsteel_transcribe "$@"

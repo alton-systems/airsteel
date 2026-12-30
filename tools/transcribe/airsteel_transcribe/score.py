@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Writes the engine's score: docs/score.md says what each field means."""
+
+import json
+
+from . import Problem
+
+MAX_BARS = 64
+
+
+def header(grid, bars, source):
+    if bars > MAX_BARS:
+        raise Problem(f"that is {bars} bars; a pattern has {MAX_BARS} at most. Cut the recording")
+    return f"# From {json.dumps(source, ensure_ascii=False)}, by airsteel-transcribe.\n" + (
+        f"tempo = {grid.bpm:g}\nsteps_per_bar = {grid.steps_per_bar}\n"
+    )
+
+
+def track(pattern_field, lines, **fields):
+    """One track; `lines` has a line of the pattern for each bar."""
+    text = "\n[[track]]\n"
+    for name, value in fields.items():
+        text += f"{name} = {json.dumps(value, ensure_ascii=False)}\n"
+    return text + f'{pattern_field} = """\n' + "\n".join(lines) + '\n"""\n'
