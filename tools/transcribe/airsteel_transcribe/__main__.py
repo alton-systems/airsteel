@@ -75,6 +75,7 @@ def melody(args):
     text = melody.write(take, grid, args.instrument, args.audio.name)
     lines = [
         f"{len(take.notes)} notes; you sang {take.off * 100:+.0f} cents from A = 440 Hz, corrected",
+        *take.report,
         melody.about_the_key(take),
         *melody.about_the_notes(take, grid),
     ]
