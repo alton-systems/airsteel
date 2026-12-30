@@ -1,0 +1,19 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "studio-tauri",
+  "version": "0.0.0",
+  "identifier": "systems.alton.studio-spike",
+  "build": { "frontendDist": "../electron/dist" },
+  "app": {
+    "windows": [
+      {
+        "title": "spike-tauri",
+        "width": 1280,
+        "height": 800,
+        "decorations": false,
+        "backgroundColor": "#0a0f14"
+      }
+    ],
+    "security": { "csp": null }
+  }
+}

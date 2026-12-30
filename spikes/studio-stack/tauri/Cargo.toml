@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "studio-tauri"
+version = "0.0.0"
+license = "GPL-3.0-or-later"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+tauri = "2"
+webkit2gtk = "3.1"
+webkit2gtk-sys = { version = "3.1", features = ["v2_42"] }
+
+[features]
+# What `tauri build` turns on: the page is inside the binary.
+default = ["tauri/custom-protocol"]
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true
