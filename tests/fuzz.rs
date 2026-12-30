@@ -53,7 +53,7 @@ const SCORES: [&str; 4] = [
 
 const BASS_808: &str = "tempo = 130\nsteps_per_bar = 8\nswing = 60\n[[track]]\n\
      name = \"808\"\ninstrument = \"synth\"\nwave = \"sine\"\nmono = true\nglide = 0.1\n\
-     pitch_drop = 24\npitch_time = 0.05\nswing = 55\nnotes = \"33:3@110~ 36:2 .:2 40~\"\n";
+     pitch_drop = 24\npitch_time = 0.05\nswing = 55\ndrive = 9.5\nnotes = \"33:3@110~ 36:2 .:2 40~\"\n";
 
 const REQUESTS: [&str; 5] = [
     r#"{"v":1,"type":"load","score":{"tempo":120,"steps_per_bar":4,"track":[{"instrument":"kick","steps":"x..."},{"instrument":"synth","wave":"sine","notes":"60+64:2@90 . 36","gain":0.5}]}}"#,
@@ -64,7 +64,7 @@ const REQUESTS: [&str; 5] = [
 ];
 
 /// What breaks parsers, and what scores and messages are made of.
-const PIECES: [&str; 44] = [
+const PIECES: [&str; 45] = [
     "0",
     "-1",
     "nan",
@@ -86,6 +86,7 @@ const PIECES: [&str; 44] = [
     "@90",
     "@128",
     "~",
+    "drive = 50\n",
     "mono = true\n",
     "glide = 0.5\n",
     "pitch_drop = 60\n",
@@ -293,6 +294,7 @@ fn made_up(seed: u64) -> (String, Expected) {
         let mut notes = Vec::new();
         let mut words = String::new();
         let instrument = rng.pick(&["synth", "synth", "kick", "snare", "hat", "sample"]);
+        let mut sound = String::new();
         let mono = instrument == "synth" && rng.below(2) == 0;
         let mut tied = false;
         let mut step = 0;
@@ -328,10 +330,13 @@ fn made_up(seed: u64) -> (String, Expected) {
             }
             step += lasts;
         }
+        if rng.below(3) == 0 {
+            sound += &format!("drive = {}\n", rng.below(51));
+        }
         if tied {
             notes[0].4 = true;
         }
-        text += &format!("[[track]]\ninstrument = \"{instrument}\"\n");
+        text += &format!("[[track]]\ninstrument = \"{instrument}\"\n{sound}");
         if mono {
             text += &format!("mono = true\nglide = 0.{:02}\n", rng.below(100));
         }

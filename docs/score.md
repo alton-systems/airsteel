@@ -103,6 +103,7 @@ Up to 64, each a `[[track]]`:
 | `gain` | how loud | 0 to 2; 0.5 if left out |
 | `pan` | from left to right | -1 to 1; 0 if left out |
 | `swing` | the track's own swing | 50 to 75; the score's if left out |
+| `drive` | how distorted | 0 to 50; 0, clean, if left out |
 | `steps` | the pattern of a drum or a sample | below |
 | `notes` | the pattern of a synth | below |
 
@@ -175,6 +176,31 @@ pitch_time = 0.06
 decay = 0.6
 sustain = 0.5
 notes = "33:6 33:4~ 40:2~ 38:4"
+```
+
+**`drive`** pushes a track into a soft clipper. Full scale stays full scale
+and what is quieter comes up, so it gets louder, denser and brighter without
+a higher peak: 2 is warm, 10 is a wall. It acts on each note by itself,
+before the track's gain and the note's intensity: a ghost is as distorted as
+a strong hit, only quieter. An attack or a release under a millisecond lasts
+about as many as the `drive`, so as not to click.
+
+```toml
+[[track]]
+instrument = "synth"
+wave = "sine"
+drive = 8
+mono = true
+pitch_drop = 24
+decay = 0.5
+sustain = 0.3
+gain = 0.6
+notes = "33:3 33:3 33:4 36:2~ 33:4"
+
+[[track]]
+instrument = "kick"
+drive = 3
+steps = "X . . . . . X . . . X . . . . ."
 ```
 
 **A sample** takes `file`, a WAV in mono or stereo, up to 64 MiB. The

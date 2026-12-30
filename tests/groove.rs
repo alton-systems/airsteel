@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What makes a groove, measured on the sound itself: how loud each hit is,
-//! when, and how the pitch moves.
+//! when, how the pitch moves, and what it goes through.
 
 mod common;
 
@@ -269,4 +269,47 @@ fn a_mono_track_has_one_voice() {
         rig.callback.sounding_voices()
     };
     assert_eq!((voices(true), voices(false)), (1, 6));
+}
+
+#[test]
+fn drive_bends_each_sample_as_it_says() {
+    let ramp: Vec<f32> = (-1_000..=1_000).map(|i| i as f32 / 1_000.0).collect();
+    let file = wav("drive-ramp.wav", RATE, &ramp);
+    for drive in [0.0, 0.5, 4.0, 50.0f32] {
+        for (hit, level) in [("X", 1.0), ("o", 0.35)] {
+            let out = play(
+                &format!(
+                    "tempo = 60\nsteps_per_bar = 1\n[[track]]\ninstrument = \"sample\"\n\
+                     file = \"{file}\"\ngain = 1\ndrive = {drive}\nsteps = \"{hit}\""
+                ),
+                ramp.len(),
+            );
+            for (x, heard) in ramp.iter().zip(&out) {
+                let bent = match drive {
+                    0.0 => *x,
+                    drive => (drive * x).tanh() / drive.tanh(),
+                };
+                assert!(close(heard[0], bent * level * CENTRE), "{x} at {drive}");
+            }
+        }
+    }
+}
+
+#[test]
+fn drive_makes_a_sine_denser_and_not_taller() {
+    let measure = |drive: u32| {
+        let out = play(
+            &sine(&format!("drive = {drive}\nnotes = \"33:4@127\"")),
+            RATE as usize,
+        );
+        let held = out[RATE as usize / 2..].iter().map(|f| f[0]);
+        let peak = held.clone().fold(0.0, |a: f32, s| a.max(s.abs()));
+        let power: f32 = held.clone().map(|s| s * s).sum::<f32>() / held.len() as f32;
+        (peak, power.sqrt())
+    };
+    let (clean, driven) = (measure(0), measure(20));
+    assert!(close(clean.0, driven.0));
+    // A sine's level is 0.71 of its peak, a square's all of it.
+    assert!((clean.1 / clean.0 - 0.707).abs() < 0.01);
+    assert!(driven.1 / driven.0 > 0.95);
 }
