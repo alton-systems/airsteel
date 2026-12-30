@@ -55,7 +55,7 @@ const BASS_808: &str = "tempo = 130\nsteps_per_bar = 8\nswing = 60\n[[track]]\n\
      name = \"808\"\ninstrument = \"synth\"\nwave = \"sine\"\nmono = true\nglide = 0.1\n\
      pitch_drop = 24\npitch_time = 0.05\nswing = 55\ndrive = 9.5\nduck = \"kick\"\nduck_amount = 1\n\
      duck_release = 0.1\nnotes = \"33:3@110~ 36:2 .:2 40~\"\n\
-     [[track]]\nname = \"kick\"\ninstrument = \"kick\"\nsteps = \"X.oxX...\"\n";
+     [[track]]\nname = \"kick\"\ninstrument = \"kick\"\nsteps = \"X.o*3xX*8...\"\n";
 
 const REQUESTS: [&str; 5] = [
     r#"{"v":1,"type":"load","score":{"tempo":120,"steps_per_bar":4,"track":[{"instrument":"kick","steps":"x..."},{"instrument":"synth","wave":"sine","notes":"60+64:2@90 . 36","gain":0.5}]}}"#,
@@ -66,7 +66,7 @@ const REQUESTS: [&str; 5] = [
 ];
 
 /// What breaks parsers, and what scores and messages are made of.
-const PIECES: [&str; 48] = [
+const PIECES: [&str; 52] = [
     "0",
     "-1",
     "nan",
@@ -85,6 +85,10 @@ const PIECES: [&str; 48] = [
     "36:4096",
     "X",
     "o",
+    "*",
+    "x*3",
+    "*8",
+    "*9",
     "@90",
     "@128",
     "~",
@@ -259,8 +263,8 @@ impl Action {
     }
 }
 
-/// Step, pitch, length, intensity, tied.
-type ExpectedNote = (u32, u8, u32, f32, bool);
+/// Step, pitch, length, intensity, tied, hits.
+type ExpectedNote = (u32, u8, u32, f32, bool, u32);
 
 #[derive(Clone)]
 struct ExpectedTrack {
@@ -316,10 +320,15 @@ fn made_up(seed: u64) -> (String, Expected) {
             if instrument != "synth" {
                 let (word, intensity) =
                     [("X", 1.0), ("x", 0.7), ("o", 0.35), (".", 0.0)][rng.below(4)];
-                if intensity > 0.0 {
-                    notes.push((step, 60, 1, intensity, false));
-                }
                 words += word;
+                if intensity > 0.0 {
+                    let mut hits = 1;
+                    if rng.below(3) == 0 {
+                        hits = 2 + rng.below(7) as u32;
+                        words += &format!("*{hits}");
+                    }
+                    notes.push((step, 60, 1, intensity, false, hits));
+                }
                 step += 1;
                 continue;
             }
@@ -333,7 +342,7 @@ fn made_up(seed: u64) -> (String, Expected) {
                     .collect();
                 let velocity = 1 + rng.below(127);
                 let intensity = velocity as f32 / 127.0;
-                let sounds = chord.iter().map(|p| (step, *p, lasts, intensity, tied));
+                let sounds = chord.iter().map(|p| (step, *p, lasts, intensity, tied, 1));
                 notes.extend(sounds);
                 let chord: Vec<String> = chord.iter().map(u8::to_string).collect();
                 // Into the next word, or around into the first.
@@ -385,6 +394,16 @@ fn made_up(seed: u64) -> (String, Expected) {
     (text, expected)
 }
 
+struct Due {
+    track: usize,
+    /// In frames, not rounded.
+    exact: f64,
+    /// At a tempo that has just gone up, the next step may start in the
+    /// middle of a roll and ends it. On the same frame, either may be first.
+    maybe: bool,
+    note: ExpectedNote,
+}
+
 /// A second scheduler, as simple as can be, to hold the engine's log to.
 struct Model {
     rate: u32,
@@ -395,8 +414,8 @@ struct Model {
     step: u32,
     current: Option<Expected>,
     pending: Option<Expected>,
-    /// The notes of this step still to start: their track, and exact time.
-    due: VecDeque<(usize, f64, ExpectedNote)>,
+    /// The hits still to come of the steps that have started.
+    due: VecDeque<Due>,
     frame: u64,
 }
 
@@ -450,18 +469,25 @@ impl Model {
                 Happening::Note { track, note, .. } => {
                     // Tracks that swing apart take turns; within a track
                     // the notes keep their order.
-                    let at = self.due.iter().position(|due| due.0 == track);
-                    let (_, exact, expected) = at
-                        .and_then(|at| self.due.remove(at))
-                        .unwrap_or_else(|| panic!("a note too many: {happening:?}"));
-                    assert!(on_time(exact, frame), "{happening:?}, not at {exact}");
                     let started = (
                         note.step,
                         note.pitch,
                         note.length,
                         note.intensity,
                         note.tied,
+                        note.hits,
                     );
+                    let (exact, expected) = loop {
+                        let at = self.due.iter().position(|due| due.track == track);
+                        let due = at
+                            .and_then(|at| self.due.remove(at))
+                            .unwrap_or_else(|| panic!("a note too many: {happening:?}"));
+                        let this = on_time(due.exact, frame) && due.note == started;
+                        if this || !due.maybe {
+                            break (due.exact, due.note);
+                        }
+                    };
+                    assert!(on_time(exact, frame), "{happening:?}, not at {exact}");
                     assert_eq!(started, expected, "the wrong note on track {track}");
                     continue;
                 }
@@ -469,7 +495,16 @@ impl Model {
                     bar, step, swapped, ..
                 } => (bar, step, swapped),
             };
-            assert!(self.due.is_empty(), "notes lost: {:?}", self.due);
+            // A roll in a long step goes on after the next one starts.
+            for due in &self.due {
+                assert!(
+                    due.maybe || due.exact + 0.001 >= frame as f64,
+                    "{:?} of track {}, at {}, never came",
+                    due.note,
+                    due.track,
+                    due.exact
+                );
+            }
             assert!(
                 on_time(self.next, frame),
                 "step {step} of bar {bar} at {frame}, not {}",
@@ -491,13 +526,26 @@ impl Model {
             let position = bar * u64::from(score.steps_per_bar) + u64::from(step);
             for (track, expected) in score.tracks.iter().enumerate() {
                 let here = (position % u64::from(expected.length)) as u32;
-                let late = match step % 2 {
-                    1 => f64::from(expected.swing) / 50_000.0 - 1.0,
-                    _ => 0.0,
-                };
-                let notes = expected.notes.iter().filter(|n| n.0 == here);
+                let late = length * (f64::from(expected.swing) / 50_000.0 - 1.0);
+                let (mut start, mut end) = (self.next, self.next + length);
+                if step % 2 == 1 {
+                    start += late;
+                } else if step + 1 < score.steps_per_bar {
+                    end += late;
+                }
                 self.due
-                    .extend(notes.map(|n| (track, self.next + late * length, *n)));
+                    .retain(|d| d.track != track || d.exact < start + 1.0);
+                for due in self.due.iter_mut().filter(|d| d.track == track) {
+                    due.maybe |= due.exact > start - 1.0;
+                }
+                for note in expected.notes.iter().filter(|n| n.0 == here) {
+                    self.due.extend((0..note.5).map(|hit| Due {
+                        track,
+                        exact: start + (end - start) * f64::from(hit) / f64::from(note.5),
+                        maybe: false,
+                        note: *note,
+                    }));
+                }
             }
 
             self.next += length;
@@ -507,10 +555,13 @@ impl Model {
                 self.bar += 1;
             }
         }
-        for (track, exact, note) in &self.due {
+        for due in &self.due {
             assert!(
-                exact + 0.001 >= end as f64,
-                "{note:?} of track {track}, at {exact}, never came"
+                due.maybe || due.exact + 0.001 >= end as f64,
+                "{:?} of track {}, at {}, never came",
+                due.note,
+                due.track,
+                due.exact
             );
         }
         assert!(
@@ -750,6 +801,13 @@ fn the_model_notices_a_difference() {
     assert!(!play(&|m| {
         for track in &mut m.current.as_mut().unwrap().tracks {
             track.swing = 100_000 - track.swing;
+        }
+    }));
+    assert!(!play(&|m| {
+        for track in &mut m.current.as_mut().unwrap().tracks {
+            for note in &mut track.notes {
+                note.5 += 1;
+            }
         }
     }));
     assert!(!play(&|m| {

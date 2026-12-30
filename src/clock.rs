@@ -26,27 +26,48 @@ impl StepLength {
     }
 }
 
+/// Where a step is in its pair. Swing moves the line between the two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InPair {
+    First,
+    Second,
+    /// The last of an odd bar.
+    Alone,
+}
+
 /// The step that has just started, to tell when its notes do.
 #[derive(Debug, Clone, Copy)]
 pub struct StepTime {
-    /// The second of a pair: the one that swings.
-    off: bool,
+    in_pair: InPair,
     length: StepLength,
     /// The part of a frame the step really starts after its first one.
     part: u64,
 }
 
 impl StepTime {
-    /// How many frames into the step a track with this swing plays. Counted
-    /// from the exact start, so that it rounds only once.
+    /// How many frames into the step a track with this swing plays.
     pub fn delay(&self, swing: Swing) -> u64 {
+        self.at(swing, 0, 1)
+    }
+
+    /// The same for `nth / of` of the step, `nth` below `of`. It is the
+    /// swung step that is divided: the first of a pair is longer, and may
+    /// go on after the next one has started for a straight track. Counted
+    /// from the exact start, so that it rounds only once.
+    pub fn at(&self, swing: Swing, nth: u32, of: u32) -> u64 {
         const HALF: u64 = Swing::STRAIGHT.milli_percent() as u64;
-        if !self.off {
-            return 0;
+        // In frames, over `den * HALF`. The pair is two steps long, and its
+        // second starts at the half.
+        let late = self.length.num * (u64::from(swing.milli_percent()) - HALF);
+        let mut start = self.part * HALF;
+        let mut end = start + self.length.num * HALF;
+        match self.in_pair {
+            InPair::First => end += late,
+            InPair::Second => start += late,
+            InPair::Alone => {}
         }
-        // The pair is two steps long, and this step starts at its half.
-        let late = u64::from(swing.milli_percent()) - HALF;
-        (self.part * HALF + self.length.num * late) / (self.length.den * HALF)
+        let (nth, of) = (u64::from(nth), u64::from(of));
+        (start * (of - nth) + end * nth) / (self.length.den * HALF * of)
     }
 }
 
@@ -72,9 +93,8 @@ impl Clock {
         self.frames_left -= frames;
     }
 
-    /// A step starts now and lasts `length`. `off` if it is the second of a
-    /// pair.
-    pub fn start_step(&mut self, length: StepLength, off: bool) -> StepTime {
+    /// A step starts now and lasts `length`.
+    pub fn start_step(&mut self, length: StepLength, in_pair: InPair) -> StepTime {
         debug_assert_eq!(self.frames_left, 0);
         if self.part_of != length.den {
             // The tempo changed: the same part of a frame, over the new
@@ -86,7 +106,7 @@ impl Clock {
             self.part_of = length.den;
         }
         let time = StepTime {
-            off,
+            in_pair,
             length,
             part: self.part,
         };
@@ -115,7 +135,7 @@ mod tests {
                             / (u128::from(tempo.milli_bpm()) * u128::from(steps));
                         assert_eq!(u128::from(length.frames(k as u64)), exact);
                         assert_eq!(frame, exact, "step {k} at {bpm} BPM, {rate} Hz");
-                        let _ = clock.start_step(length, false);
+                        let _ = clock.start_step(length, InPair::Alone);
                         assert!(clock.frames_left() > 0);
                         frame += u128::from(clock.frames_left());
                         clock.advance(clock.frames_left());

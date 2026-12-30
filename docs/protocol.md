@@ -12,7 +12,7 @@ reply doesn't: ignore the ones you don't know.
 ## Requests
 
 ```json
-{"v":1,"type":"load","score":{"tempo":120,"steps_per_bar":4,"track":[{"instrument":"kick","steps":"x..."},{"instrument":"synth","notes":"36:2 48:2"}]}}
+{"v":1,"type":"load","score":{"tempo":120,"steps_per_bar":4,"track":[{"instrument":"kick","steps":"x..x*3"},{"instrument":"synth","notes":"36:2 48:2"}]}}
 {"v":1,"type":"play"}
 {"v":1,"type":"tempo","bpm":132.5}
 {"v":1,"type":"stop"}
