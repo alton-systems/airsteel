@@ -30,6 +30,15 @@ DEEP = 10  # dB
 SUDDEN = 6  # dB down and back in 30 ms each
 BURST = 0.4  # of the bands
 BREAK = 0.25  # seconds: a longer hole in a note is a rest
+
+# How hard a note is played. Compressed, it is louder or softer than the notes
+# around it, not than the whole take: a singer drifts, and moves about.
+DYNAMICS = ("compressed", "raw", "flat")
+AROUND = 2.5  # seconds: the notes around are mostly those of a phrase
+RATIO = 2  # dB sung for each dB played
+SOFTEST, USUAL, HARDEST = 72, 96, 120
+FLAT = 100
+
 FAINT = 0.07  # of the loudest note: under it, 23 dB, is the room
 
 # A note outside the scale is meant if it is long, still, and close to its key.
@@ -221,6 +230,22 @@ def strength(level):
     return float(np.median(level[sounds]))
 
 
+def played(loud, middles, dynamics):
+    """The intensity of each note, from how loud it was and the second its
+    middle was at."""
+    loud = np.array(loud)
+    if dynamics == "flat":
+        return [FLAT] * len(loud)
+    if dynamics == "raw":
+        return [max(1, round(127 * one / loud.max())) for one in loud]
+    decibels = 20 * np.log10(loud)
+    apart = np.subtract.outer(middles, middles)
+    near = np.exp(-((apart / AROUND) ** 2) / 2)
+    usual = near @ decibels / near.sum(axis=1)
+    wanted = USUAL * 10 ** ((decibels - usual) / RATIO / 20)
+    return [round(one) for one in np.clip(wanted, SOFTEST, HARDEST)]
+
+
 def middle(pitches):
     """The mean of the middle half: no scoop at the start, no fall at the end."""
     inner = np.sort(pitches)[len(pitches) // 4 : len(pitches) - len(pitches) // 4]
@@ -344,9 +369,10 @@ def hear(sound, shortest):
     return Heard(notes, exact, level, again, report)
 
 
-def transcribe(sound, grid, asked=None):
+def transcribe(sound, grid, asked=None, dynamics="compressed"):
     """The melody on the grid and in its key: a Take. `asked` is a Key to
-    force, or "free" for plain semitones; without it, the key is found."""
+    force, or "free" for plain semitones; without it, the key is found.
+    `dynamics` is one of DYNAMICS."""
     notes, exact, level, again, report = hear(sound, grid.step / 2)
     off = tuning(notes)
     notes = [(a, b, pitch - off) for a, b, pitch in notes]
@@ -377,7 +403,7 @@ def transcribe(sound, grid, asked=None):
 
     steps, step_of = grid.place([a / FRAMES for a, *_ in pieces])
     loud = [strength(level[a:b]) for a, b, *_ in pieces]
-    hard = [max(1, round(127 * one / max(loud))) for one in loud]
+    hard = played(loud, [(a + b) / 2 / FRAMES for a, b, *_ in pieces], dynamics)
     placed = {}
     for (_, b, pitch, as_it_was), step, one in zip(pieces, steps, hard):
         length = max(1, step_of(b / FRAMES) - step)
@@ -388,6 +414,8 @@ def transcribe(sound, grid, asked=None):
     notes = [
         n._replace(length=min(n.length, after.step - n.step)) for n, after in zip(notes, notes[1:])
     ] + notes[-1:]
+    hard = [n.intensity for n in notes]
+    report.append(f"Dynamics: {dynamics}, played from {min(hard)} to {max(hard)} of 127.")
     return Take(notes, off, keys, scale, report)
 
 

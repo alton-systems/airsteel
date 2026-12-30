@@ -60,6 +60,7 @@ class Room(Case):
         text = self.score("melody", path, "--bpm", BPM, "--key", "free")
         notes, _ = intensities(tomllib.loads(text)["track"][0]["notes"])
         comments = [line[2:] for line in text.splitlines()[1:] if line.startswith("# ")]
+        comments = [line for line in comments if not line.startswith("Dynamics: ")]
         return notes, "\n".join(comments[: comments.index("Key: none, plain semitones.")])
 
     def test_a_good_room_is_left_alone(self):

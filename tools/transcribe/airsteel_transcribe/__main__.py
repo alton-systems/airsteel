@@ -52,6 +52,13 @@ def arguments(argv):
     melody.add_argument(
         "--instrument", choices=["synth"], default="synth", help="the engine's only one for notes"
     )
+    melody.add_argument(
+        "--dynamics",
+        choices=["compressed", "raw", "flat"],
+        default="compressed",
+        help="how hard each note is played: against the notes around it, as loud as it was "
+        "sung, or all the same; compressed if left out",
+    )
     beat = command("beat", "a beat made with the mouth", "audio", "out.toml")
     beat.add_argument("--model", type=Path, required=True, help="made by calibrate")
     for one in (melody, beat):
@@ -71,7 +78,7 @@ def melody(args):
     except ValueError as error:
         raise Problem(error) from None
     grid = Grid(args.bpm, args.grid)
-    take = melody.transcribe(audio.load(args.audio), grid, asked)
+    take = melody.transcribe(audio.load(args.audio), grid, asked, args.dynamics)
     text = melody.write(take, grid, args.instrument, args.audio.name)
     lines = [
         f"{len(take.notes)} notes; you sang {take.off * 100:+.0f} cents from A = 440 Hz, corrected",
