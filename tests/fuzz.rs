@@ -4,7 +4,7 @@
 
 mod common;
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -59,7 +59,7 @@ const REQUESTS: [&str; 5] = [
 ];
 
 /// What breaks parsers, and what scores and messages are made of.
-const PIECES: [&str; 38] = [
+const PIECES: [&str; 40] = [
     "0",
     "-1",
     "nan",
@@ -80,6 +80,8 @@ const PIECES: [&str; 38] = [
     "o",
     "@90",
     "@128",
+    "swing = 66.6\n",
+    "swing = 75\n",
     ":0",
     "\"",
     "\"\"\"",
@@ -245,14 +247,21 @@ impl Action {
 /// Step, pitch, length, intensity.
 type ExpectedNote = (u32, u8, u32, f32);
 
+#[derive(Clone)]
+struct ExpectedTrack {
+    length: u32,
+    /// In thousandths of a percent.
+    swing: u32,
+    notes: Vec<ExpectedNote>,
+}
+
 /// What the engine should be playing, kept apart from its own code.
 #[derive(Clone)]
 struct Expected {
     milli_bpm: u32,
     beats: u32,
     steps_per_bar: u32,
-    /// For each track, its length and its notes.
-    tracks: Vec<(u32, Vec<ExpectedNote>)>,
+    tracks: Vec<ExpectedTrack>,
 }
 
 /// A random score, as its text and as what the text means.
@@ -261,10 +270,13 @@ fn made_up(seed: u64) -> (String, Expected) {
     let steps_per_bar = 1 + rng.below(12) as u32;
     let beats = 1 + rng.below(6) as u32;
     let milli_bpm = 100_000 + rng.below(300_001) as u32;
+    let percent = |milli: u32| format!("swing = {}.{:03}\n", milli / 1000, milli % 1000);
+    let score_swing = 50_000 + rng.below(25_001) as u32;
     let mut text = format!(
-        "tempo = {}.{:03}\nsteps_per_bar = {steps_per_bar}\nbeats_per_bar = {beats}\n",
+        "tempo = {}.{:03}\nsteps_per_bar = {steps_per_bar}\nbeats_per_bar = {beats}\n{}",
         milli_bpm / 1000,
-        milli_bpm % 1000
+        milli_bpm % 1000,
+        percent(score_swing)
     );
     let mut tracks = Vec::new();
     for _ in 0..rng.below(6) {
@@ -306,7 +318,18 @@ fn made_up(seed: u64) -> (String, Expected) {
             "sample" => format!("file = \"fuzz-small.wav\"\nsteps = \"{words}\"\n"),
             _ => format!("steps = \"{words}\"\n"),
         };
-        tracks.push((length, notes));
+        let swing = match rng.below(3) {
+            0 => 50_000 + rng.below(25_001) as u32,
+            _ => score_swing,
+        };
+        if swing != score_swing {
+            text += &percent(swing);
+        }
+        tracks.push(ExpectedTrack {
+            length,
+            swing,
+            notes,
+        });
     }
     let expected = Expected {
         milli_bpm,
@@ -327,6 +350,8 @@ struct Model {
     step: u32,
     current: Option<Expected>,
     pending: Option<Expected>,
+    /// The notes of this step still to start: their track, and exact time.
+    due: VecDeque<(usize, f64, ExpectedNote)>,
     frame: u64,
 }
 
@@ -350,6 +375,7 @@ impl Model {
             }
             Action::Stop => {
                 self.playing = false;
+                self.due.clear();
                 if let Some(score) = self.pending.take() {
                     self.current = Some(score);
                 }
@@ -366,26 +392,35 @@ impl Model {
     /// Holds a callback's log to what had to happen in it.
     fn check(&mut self, frames: usize, log: &[Happening]) {
         let end = self.frame + frames as u64;
-        let mut log = log.iter().peekable();
-        while let Some(happening) = log.next() {
-            let Happening::Step {
-                frame,
-                bar,
-                step,
-                swapped,
-            } = *happening
-            else {
-                panic!("a note outside a step: {happening:?}");
-            };
-            assert!(self.playing, "a step while stopped");
+        // The engine rounds down; the rest is this sum's own error.
+        let on_time = |exact: f64, frame: u64| (-0.001..1.001).contains(&(exact - frame as f64));
+        for happening in log {
+            let (Happening::Step { frame, .. } | Happening::Note { frame, .. }) = *happening;
+            assert!(self.playing, "{happening:?} while stopped");
             assert!(
                 (self.frame..end).contains(&frame),
-                "a step at {frame}, outside its callback"
+                "{happening:?}, outside its callback"
             );
-            // The engine rounds down; the rest is this sum's own error.
-            let early = self.next - frame as f64;
+            let (bar, step, swapped) = match *happening {
+                Happening::Note { track, note, .. } => {
+                    // Tracks that swing apart take turns; within a track
+                    // the notes keep their order.
+                    let at = self.due.iter().position(|due| due.0 == track);
+                    let (_, exact, expected) = at
+                        .and_then(|at| self.due.remove(at))
+                        .unwrap_or_else(|| panic!("a note too many: {happening:?}"));
+                    assert!(on_time(exact, frame), "{happening:?}, not at {exact}");
+                    let started = (note.step, note.pitch, note.length, note.intensity);
+                    assert_eq!(started, expected, "the wrong note on track {track}");
+                    continue;
+                }
+                Happening::Step {
+                    bar, step, swapped, ..
+                } => (bar, step, swapped),
+            };
+            assert!(self.due.is_empty(), "notes lost: {:?}", self.due);
             assert!(
-                (-0.001..1.001).contains(&early),
+                on_time(self.next, frame),
                 "step {step} of bar {bar} at {frame}, not {}",
                 self.next
             );
@@ -399,29 +434,33 @@ impl Model {
                 self.current = self.pending.take();
             }
             let score = self.current.as_ref().expect("playing needs a score");
+            let length = 60_000.0 * f64::from(score.beats) * f64::from(self.rate)
+                / (f64::from(score.milli_bpm) * f64::from(score.steps_per_bar));
 
             let position = bar * u64::from(score.steps_per_bar) + u64::from(step);
-            let mut due = Vec::new();
-            for (track, (length, notes)) in score.tracks.iter().enumerate() {
-                let here = (position % u64::from(*length)) as u32;
-                let notes = notes.iter().filter(|n| n.0 == here);
-                due.extend(notes.map(|n| (frame, track, n.1, n.2, n.3)));
+            for (track, expected) in score.tracks.iter().enumerate() {
+                let here = (position % u64::from(expected.length)) as u32;
+                let late = match step % 2 {
+                    1 => f64::from(expected.swing) / 50_000.0 - 1.0,
+                    _ => 0.0,
+                };
+                let notes = expected.notes.iter().filter(|n| n.0 == here);
+                self.due
+                    .extend(notes.map(|n| (track, self.next + late * length, *n)));
             }
-            let mut started = Vec::new();
-            while let Some(Happening::Note { frame, track, note }) =
-                log.next_if(|h| matches!(h, Happening::Note { .. }))
-            {
-                started.push((*frame, *track, note.pitch, note.length, note.intensity));
-            }
-            assert_eq!(started, due, "notes lost, doubled or out of place");
 
-            self.next += 60_000.0 * f64::from(score.beats) * f64::from(self.rate)
-                / (f64::from(score.milli_bpm) * f64::from(score.steps_per_bar));
+            self.next += length;
             self.step += 1;
             if self.step == score.steps_per_bar {
                 self.step = 0;
                 self.bar += 1;
             }
+        }
+        for (track, exact, note) in &self.due {
+            assert!(
+                exact + 0.001 >= end as f64,
+                "{note:?} of track {track}, at {exact}, never came"
+            );
         }
         assert!(
             !self.playing || self.next + 0.001 >= end as f64,
@@ -442,6 +481,7 @@ fn session(rate: u32, actions: &[Action]) {
         step: 0,
         current: None,
         pending: None,
+        due: VecDeque::new(),
         frame: 0,
     };
     let (mut loaded, mut freed, mut waiting) = (0, 0, 0);
@@ -640,6 +680,7 @@ fn the_model_notices_a_difference() {
             step: 0,
             current: None,
             pending: None,
+            due: VecDeque::new(),
             frame: 0,
         };
         model.apply(Action::Load(7));

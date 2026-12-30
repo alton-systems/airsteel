@@ -66,9 +66,31 @@ steps = ". . . . x . . . . . . . x . . ."
 | `tempo` | beats per minute, kept to a thousandth | 20 to 400 |
 | `steps_per_bar` | how finely a bar is cut | 1 to 64 |
 | `beats_per_bar` | how many beats those steps span | 1 to 16; 4 if left out |
+| `swing` | how late the off steps play | 50 to 75; 50, straight, if left out |
 
 A step lasts `60 / tempo * beats_per_bar / steps_per_bar` seconds. With
 16 steps and 4 beats a step is a sixteenth note.
+
+**`swing`** is the first step's share of each pair of steps, in percent, as
+on drum machines: 50 is straight, 54 only loosens it, 66.667 is a triplet
+feel. The second step of the pair, the off step, plays late, and notes that
+end there end late too. Pairs are counted from the start of the bar. A
+track with its own `swing` doesn't follow the score's.
+
+```toml
+tempo = 130
+steps_per_bar = 16
+swing = 58
+
+[[track]]
+instrument = "hat"
+steps = "X o x o X o x o X o x o X o x o"
+
+[[track]]
+instrument = "kick"
+swing = 50           # this one stays on the grid
+steps = "X . . . . . X . . . X . . . . ."
+```
 
 ## Tracks
 
@@ -80,6 +102,7 @@ Up to 64, each a `[[track]]`:
 | `instrument` | what plays | `synth`, `kick`, `snare`, `hat`, `sample` |
 | `gain` | how loud | 0 to 2; 0.5 if left out |
 | `pan` | from left to right | -1 to 1; 0 if left out |
+| `swing` | the track's own swing | 50 to 75; the score's if left out |
 | `steps` | the pattern of a drum or a sample | below |
 | `notes` | the pattern of a synth | below |
 
