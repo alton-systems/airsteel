@@ -316,3 +316,10 @@ They are built in that order, each in its own pull request.
 - **The studio keeps the place too**, with the same `Playable::go_on` as
   `airsteel play`: a change sent while a song plays goes on from the same bar of
   the same section.
+
+## Amendment, 2026-12-31: an empty pattern
+
+**`(notes "")` stays an error**, by the author: it has no length, and none is
+guessed. Its message says what to write for a bar of rest, with the score's own
+steps in a bar: `".:16"`, or for `steps` a `.` for each. The studio shows such a
+track as an empty bar, and writes that bar with the first note put in it.
