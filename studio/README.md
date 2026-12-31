@@ -226,6 +226,12 @@ Measured as in 0005, on the same laptop (1920x1080 at 144 Hz, i3, X11), with
   long, 1.6 to 1.8 ms of work a frame, and at most 0.1% was late. A key took 6.0
   and 6.4 ms without it, and 6.1 and 6.3 with it. Memory went from 142 and
   146 MB to 148.
+- **Neither does sending each gesture to the engine.** The build before it and
+  the one with it, two runs each, by turns: 1.7 to 2.0 ms of work a frame in
+  both, and with it at most 0.2% was late. Painting sent a stroke every 0.6
+  seconds. Memory was 141 and 145 MB without it, 148 and 147 with it; CPU while
+  playing, 11.5 and 5.3%, and 5.0 and 4.7%. Four runs more are left out: another
+  build was going on, and in both versions up to 14% of the frames were late.
 
 ```sh
 cargo build --profile dist --features measure
