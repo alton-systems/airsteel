@@ -23,6 +23,7 @@ reply doesn't: ignore the ones you don't know.
 {"v":1,"type":"stop"}
 {"v":1,"type":"inputs"}
 {"v":1,"type":"arm","input":"alsa_input.usb-interface.analog-stereo","channels":[1]}
+{"v":1,"type":"arm","channels":[1,2],"levels":true}
 {"v":1,"type":"record","bar":5,"bars":4,"count_in":"click","song":"teste"}
 {"v":1,"type":"disarm"}
 ```
@@ -51,7 +52,7 @@ no difference. An older engine answers them with an `error`, and refuses a
 | Type | What it does |
 |---|---|
 | `inputs` | Asks what there is to record from: an `inputs` comes back. |
-| `arm` | Opens an `input`, by its id, or the system's own if it isn't said. `channels` are counted from 1: one, or two for a stereo pair, and `[1]` if not said. An `armed` comes when it is ready, some 1.5 s later: the engine first learns how the times of the input and the output go together. Another `arm` takes its place. |
+| `arm` | Opens an `input`, by its id, or the system's own if it isn't said. `channels` are counted from 1: one, or two for a stereo pair, and `[1]` if not said. An `armed` comes when it is ready, some 1.5 s later: the engine first learns how the times of the input and the output go together. Another `arm` takes its place. With `levels`, a `level` comes some 30 times a second from then on. |
 | `record` | Stops whatever plays, counts one bar in, and records from the start of `bar` (from 1, and 1 if not said). It ends by itself after so many `bars`, and the music with it; without them, at a `stop`. `count_in` is `"click"`, a click on each beat, or `"score"`, the bar before; bar 1 has none before it, so it plays twice. It is `"click"` if not said. The take is a new file in `gravacoes/`, in the folder the engine runs in: `teste-1.wav`, `teste-2.wav`, for the `song` `"teste"`. |
 | `disarm` | Closes the input. |
 
@@ -82,8 +83,9 @@ There is no reply to a request that worked.
 {"v":1,"type":"step","id":7,"bar":1,"step":1}
 {"v":1,"type":"error","message":"no score loaded yet"}
 {"v":1,"type":"xrun","count":1}
-{"v":1,"type":"inputs","inputs":[{"id":"alsa_input.usb-interface.analog-stereo","name":"An interface","channels":2,"default":true,"latency_ms":3.2}]}
+{"v":1,"type":"inputs","inputs":[{"id":"alsa_input.usb-interface.analog-stereo","name":"An interface","channels":2,"default":true,"latency_ms":3.2,"volume":100,"muted":false}]}
 {"v":1,"type":"armed","input":"alsa_input.usb-interface.analog-stereo","channels":[1],"latency_ms":3.2}
+{"v":1,"type":"level","peak":0.25,"take":[0.25,0.125,0.0625]}
 {"v":1,"type":"recording","file":"./gravacoes/teste-1.wav"}
 {"v":1,"type":"take","file":"./gravacoes/teste-1.wav","seconds":7.5,"peak":0.5,"slip_ms":0.0}
 ```
@@ -95,10 +97,11 @@ There is no reply to a request that worked.
 | `step` | A step started, of the score loaded with this `id`: the bar, and the step in it, both from 1. Only for a score that was loaded with one. It comes with the same lead over the sound as `bar`, and right after it on the first step. A swing isn't in it: a swung track plays the step a little later. |
 | `error` | A request was refused, or the device had a problem, such as no longer asking for sound. A refused request changes nothing: what was playing plays on. |
 | `xrun` | The device ran out of sound, `count` times since the last one. There was a gap, and the engine goes on. |
-| `inputs` | The answer to `inputs`. `latency_ms` is what was measured for each with the output there is now, or `null`. |
+| `inputs` | The answer to `inputs`. `latency_ms` is what was measured for each with the output there is now, or `null`. `volume` is what the system's mixer has for it, in hundredths: over 100 it is made louder than it came, and may be cut at the top. `muted` is whether it is muted there. Either is `null` if it isn't known. |
 | `armed` | The input is ready to record. If `latency_ms` is `null`, takes may be some milliseconds late. |
+| `level` | Only after an `arm` with `levels`. `peak` is the loudest sample that came in since the last one, from 0 to 1, whether there is a take or not. `take` is what was written of the take since then: the loudest sample of each hundredth of a second, in order, the first of all being the first of the take. All of them come before the `take` that ends it. |
 | `recording` | The take has started, in this `file`. As with `bar`, a little before it is heard. No `bar` or `step` is sent for a click that counts in; for the score they are. |
-| `take` | The take has ended, and its file is whole. `peak` is its loudest sample, from 0 to 1: at 1 it was too loud for the input, and at 0 it is silent. `slip_ms` is how far its end is out of time with its start: more than some 3 ms means that sound was lost on the way. If it was stopped while it was counted in, `file` is `null`. |
+| `take` | The take has ended, and its file is whole. `peak` is its loudest sample, from 0 to 1: at 1 it was too loud for the input, and at 0 it is silent. `slip_ms` is how far its end is out of time with its start: more than some 3 ms means that sound was lost on the way. If it was stopped while it was counted in, `file` is `null`. It is too after an `error` that ended the take, when nothing more of it can be written: what there was by then stays in the file. |
 
 `message` is for people to read; don't take it apart.
 

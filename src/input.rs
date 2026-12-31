@@ -4,6 +4,7 @@
 //! By its PulseAudio side, which PipeWire serves too. By ALSA, as the output
 //! goes, only the default one could be opened: `docs/research/recording.md`.
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -28,6 +29,10 @@ pub struct Input {
     pub channels: u16,
     /// The one the system uses when none is said.
     pub default: bool,
+    /// As the system's mixer has it, in hundredths, and whether it is muted
+    /// there: if they are known.
+    pub volume: Option<u32>,
+    pub muted: Option<bool>,
 }
 
 /// Where inputs come from: the system's, or a test's.
@@ -72,13 +77,34 @@ fn id_of(device: &cpal::Device) -> Option<String> {
     Some(device.id().ok()?.id().to_owned())
 }
 
+/// The volume of each input, and whether it is muted. With no answer none is
+/// known, and that is no reason not to record.
+fn volumes() -> HashMap<String, (u32, bool)> {
+    let sources = pulseaudio::Client::from_env(c"airsteel")
+        .and_then(|client| futures::executor::block_on(client.list_sources()));
+    let sources = sources.unwrap_or_default().into_iter();
+    let known = sources.map(|source| {
+        let channels = source.cvolume.channels().iter();
+        let loudest = channels.map(|volume| volume.as_u32()).max().unwrap_or(0);
+        let whole = u64::from(pulseaudio::protocol::Volume::NORM.as_u32());
+        let volume = (u64::from(loudest) * 100 + whole / 2) / whole;
+        let name = source.name.to_string_lossy().into_owned();
+        (name, (volume as u32, source.muted))
+    });
+    known.collect()
+}
+
 fn devices(host: &cpal::Host) -> Result<Vec<(Input, cpal::Device)>, String> {
     let default = host.default_input_device().as_ref().and_then(id_of);
     let devices = host.input_devices().map_err(|e| format!("inputs: {e}"))?;
+    let volumes = volumes();
     let mut found: Vec<_> = devices
         .filter_map(|device| {
             let id = id_of(&device)?;
+            let mixer = volumes.get(&id);
             let input = Input {
+                volume: mixer.map(|(volume, _)| *volume),
+                muted: mixer.map(|(_, muted)| *muted),
                 name: device.to_string(),
                 channels: device.default_input_config().ok()?.channels(),
                 default: default.as_ref() == Some(&id),

@@ -51,3 +51,19 @@ cable: a sink that is only software, whose monitor is the input.
 laptop's microphone was opened, but it was muted, and only gave silence. So the
 number for a real pair of devices, and how steady it is when an interface is
 plugged in again, are still to be seen.
+
+## Amendment, 2026-12-31: what the studio needed
+
+- **The engine tells how loud the input is**, if `arm` asks with `levels`: 30
+  times a second, with the loudest sample, and with the take so far as one peak
+  for each hundredth of a second. The callback does nothing more: it is worked
+  out where the file is written.
+- **`inputs` has the volume and the mute of the system's mixer.** cpal doesn't
+  tell them, so the engine asks the sound server itself, with the crate that cpal
+  uses.
+- **An error that ends a take is followed by a `take` with no file.** Without it
+  nobody could tell it from a request that was refused.
+- **The protocol stays version 1**: only new fields, and `level` for who asks.
+- **In the text a take is a plain sample track**, by the author: an `x` on the bar
+  that it started on, and rests for the rest of the song. No new syntax. A form
+  of its own, `(take ...)`, waits for a decision.

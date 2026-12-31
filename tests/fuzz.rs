@@ -61,7 +61,7 @@ const BASS_808: &str = "tempo = 130\nsteps_per_bar = 8\nswing = 60\n[[track]]\n\
      [[track]]\nname = \"kick\"\ninstrument = \"kick\"\nsteps = \"X.o*3xX*8...\"\n";
 
 const REQUESTS: [&str; 13] = [
-    r#"{"v":1,"type":"arm","input":"mic","channels":[1,2]}"#,
+    r#"{"v":1,"type":"arm","input":"mic","channels":[1,2],"levels":true}"#,
     r#"{"v":1,"type":"record","bar":5,"bars":4,"count_in":"score","song":"teste"}"#,
     r#"{"v":1,"type":"inputs"}"#,
     r#"{"v":1,"type":"load","score":{"tempo":120,"steps_per_bar":4,"track":[{"instrument":"kick","steps":"x..."},{"instrument":"synth","wave":"sine","notes":"60+64:2@90 . 36","gain":0.5}]}}"#,

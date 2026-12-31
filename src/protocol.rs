@@ -45,6 +45,8 @@ pub enum Request {
     Arm {
         input: Option<String>,
         channels: Channels,
+        /// To be told how loud it is, and what a take looks like.
+        levels: bool,
     },
     Disarm,
     Record {
@@ -75,6 +77,8 @@ pub struct InputReply {
     pub channels: u16,
     pub default: bool,
     pub latency_ms: Option<f64>,
+    pub volume: Option<u32>,
+    pub muted: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -108,6 +112,10 @@ pub enum Reply {
         input: String,
         channels: Vec<u16>,
         latency_ms: Option<f64>,
+    },
+    Level {
+        peak: f32,
+        take: Vec<f32>,
     },
     Recording {
         file: String,
@@ -148,6 +156,8 @@ enum RawRequest {
     Arm {
         input: Option<String>,
         channels: Option<Vec<u16>>,
+        #[serde(default)]
+        levels: bool,
     },
     Disarm {},
     Record {
@@ -200,8 +210,13 @@ impl Request {
                     Self::Gain { track, gain, id }
                 }
                 RawRequest::Inputs {} => Self::Inputs,
-                RawRequest::Arm { input, channels } => Self::Arm {
+                RawRequest::Arm {
                     input,
+                    channels,
+                    levels,
+                } => Self::Arm {
+                    input,
+                    levels,
                     channels: Channels::new(channels.as_deref().unwrap_or(&[1]))?,
                 },
                 RawRequest::Disarm {} => Self::Disarm,
@@ -304,7 +319,8 @@ mod tests {
             parse(r#"{"v":1,"type":"arm"}"#),
             Ok(Request::Arm {
                 input: None,
-                channels: Channels::One(1)
+                channels: Channels::One(1),
+                levels: false
             })
         );
         assert_eq!(

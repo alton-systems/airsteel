@@ -394,6 +394,8 @@ fn fake_input() -> Input {
         name: "A microphone".into(),
         channels: 2,
         default: true,
+        volume: Some(130),
+        muted: Some(false),
     }
 }
 
@@ -443,14 +445,15 @@ fn a_session_records() {
 
     session.handle(r#"{"v":1,"type":"inputs"}"#).unwrap();
     let inputs = until(&mut session, "inputs");
-    assert!(inputs[0].to_line().contains(r#""latency_ms":2.0"#));
+    let told = r#""latency_ms":2.0,"volume":130,"muted":false"#;
+    assert!(inputs[0].to_line().contains(told));
     let refused = session.handle(r#"{"v":1,"type":"record"}"#).unwrap_err();
     assert!(refused.contains("no score"), "{refused}");
     let load = r#"{"v":1,"type":"load","id":7,"score":{"tempo":240,"steps_per_bar":4,"track":[{"instrument":"sample","file":"beat.wav","gain":1,"steps":"x... xx.."}]}}"#;
     session.handle(load).unwrap();
     let refused = session.handle(r#"{"v":1,"type":"record"}"#).unwrap_err();
     assert!(refused.contains("no input"), "{refused}");
-    let arm = r#"{"v":1,"type":"arm","input":"mic","channels":[2]}"#;
+    let arm = r#"{"v":1,"type":"arm","input":"mic","channels":[2],"levels":true}"#;
     session.handle(arm).unwrap();
     let early = session.handle(r#"{"v":1,"type":"record"}"#).unwrap_err();
     assert!(early.contains("isn't ready"), "{early}");
@@ -474,6 +477,13 @@ fn a_session_records() {
         let ended = until(&mut session, "take");
         told.extend(bars(&ended));
         assert_eq!(told, [2]);
+        // All of its wave is told before it.
+        let level = |reply: &Reply| match reply {
+            Reply::Level { take, .. } => take.clone(),
+            _ => Vec::new(),
+        };
+        assert_eq!(started.iter().flat_map(level).count(), 0);
+        let wave: Vec<f32> = ended.iter().flat_map(level).collect();
         let Some(Reply::Take {
             file: Some(file),
             seconds,
@@ -493,7 +503,25 @@ fn a_session_records() {
             .map(|s| s.unwrap() as f32 / 8_388_608.0)
             .collect();
         assert_eq!(clicks(&samples), [2]);
+        // The wave is what is in the file, a hundredth of a second at a time.
+        assert_eq!(wave.len(), 100);
+        for (told, part) in wave.iter().zip(samples.chunks(480)) {
+            let loudest = part.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
+            assert!((told - loudest).abs() < 1e-6, "{told} for {loudest}");
+        }
     }
+    // One that can't be written is over, and that is told too.
+    let takes = folder.join("gravacoes");
+    let record = r#"{"v":1,"type":"record","bar":2,"bars":1,"song":"late"}"#;
+    session.handle(record).unwrap();
+    std::fs::write(takes.join("late-1.wav"), "someone else's").unwrap();
+    let failed = until(&mut session, "take");
+    let failed: Vec<String> = failed[failed.len() - 2..]
+        .iter()
+        .map(Reply::to_line)
+        .collect();
+    assert!(failed[0].contains("late-1.wav"), "{failed:?}");
+    assert!(failed[1].contains("\"file\":null"), "{failed:?}");
     session.handle(r#"{"v":1,"type":"disarm"}"#).unwrap();
     assert!(session.handle(r#"{"v":1,"type":"record"}"#).is_err());
 }

@@ -143,7 +143,7 @@ pub fn record(score: &Score, song: &std::path::Path, options: Options) -> Result
     let rate = output.sample_rate;
     let mut session = Session::new(controller, rate, &folder, Box::new(system));
     session.load(score, None, None, Tracks::default())?;
-    session.arm(input.as_deref(), channels)?;
+    session.arm(input.as_deref(), channels, false)?;
     let mut recording = Some(Recording {
         bar: options.bar,
         bars: options.bars,
@@ -298,6 +298,8 @@ mod tests {
                 name: id.into(),
                 channels,
                 default: false,
+                volume: None,
+                muted: None,
             };
             (input, None)
         };
