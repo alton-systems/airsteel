@@ -31,6 +31,7 @@ front/            # the crate `airsteel`: .airs scores, in Ashilla, to what the 
 history/          # the crate `airsteel-history`: undo that outlives a crash, and a version at each save
 studio/           # the studio, a window for a score, in GPUI; a workspace of its own
 tools/transcribe/ # a voice recording to a score; Python, apart from the engine
+tools/research/  # the scripts behind docs/research/input.md; run by hand, tested by nothing
 ```
 
 ## Real-time rules
