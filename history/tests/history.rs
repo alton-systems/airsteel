@@ -20,6 +20,7 @@ fn song(test: &str) -> PathBuf {
 
 /// As the studio does: the file, and then the history.
 fn save(history: &mut History, song: &PathBuf) {
+    history.saving();
     fs::write(song, history.text()).unwrap();
     history.saved();
 }
@@ -322,4 +323,25 @@ fn a_damaged_log_is_kept_aside() {
             .map(|file| file.unwrap().path());
         assert!(files.any(|file| fs::read_to_string(file).is_ok_and(|text| text == damaged)));
     }
+}
+
+/// A program that is being started has, for a moment, a copy of every file that
+/// is open, the lock among them.
+#[test]
+fn closed_it_opens_again_at_once_while_programs_start() {
+    let song = song("starting");
+    std::thread::scope(|scope| {
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        scope.spawn(move || {
+            while stopped.try_recv() == Err(std::sync::mpsc::TryRecvError::Empty) {
+                let _ = Command::new("true").status();
+            }
+        });
+        for i in 0..200 {
+            let (mut history, _) = History::open(&song, "");
+            assert_eq!(history.trouble(), None, "opening {i}");
+            history.act(&i.to_string());
+        }
+        drop(stop);
+    });
 }

@@ -2,7 +2,6 @@
 //! The thread that writes. A disk can take its time, or never answer: nobody
 //! waits for it.
 
-use std::fs::File;
 use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -11,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use gix::bstr::BString;
 
+use crate::lock::Lock;
 use crate::log::Log;
 use crate::versions::{New, Versions};
 
@@ -27,30 +27,35 @@ pub(crate) enum Job {
     /// that alone is no reason to make a folder.
     Version(New),
     Write,
-    /// Write, put it on the disk, and say so.
-    Tell(Sender<()>),
+    /// Say so when all before this is written, and is on the disk itself if
+    /// `sync`.
+    Tell {
+        written: Sender<()>,
+        sync: bool,
+    },
 }
 
 pub(crate) struct Writer {
     folder: PathBuf,
     name: BString,
-    /// `None` until the song has a folder.
-    lock: Option<File>,
     log: Log,
     versions: Option<Versions>,
     /// The versions still to be made, the oldest first.
     new: Vec<New>,
+    /// `None` until the song has a folder. The last field, to be let go of when
+    /// nothing here can write any more.
+    lock: Option<Lock>,
 }
 
 impl Writer {
-    pub fn new(folder: PathBuf, name: BString, lock: Option<File>, log: Log) -> Writer {
+    pub fn new(folder: PathBuf, name: BString, lock: Option<Lock>, log: Log) -> Writer {
         Writer {
             folder,
             name,
-            lock,
             log,
             versions: None,
             new: Vec::new(),
+            lock,
         }
     }
 
@@ -69,7 +74,7 @@ impl Writer {
                 jobs.recv().map_err(|_| RecvTimeoutError::Disconnected)
             };
             let closing = matches!(job, Err(RecvTimeoutError::Disconnected));
-            let mut tell = None;
+            let (mut tell, mut sync) = (None, closing);
             match job {
                 Ok(Job::Log(lines)) => {
                     self.log.add(&lines);
@@ -77,10 +82,13 @@ impl Writer {
                 }
                 Ok(Job::Version(new)) => self.new.push(new),
                 Ok(Job::Write) => waiting = true,
-                Ok(Job::Tell(sender)) => tell = Some(sender),
+                Ok(Job::Tell { written, sync: now }) => {
+                    tell = Some(written);
+                    sync = now;
+                }
                 Err(_) => {}
             }
-            let result = self.step(&mut waiting, &mut unsynced, closing || tell.is_some());
+            let result = self.step(&mut waiting, &mut unsynced, sync);
             failed = result.is_err();
             let mut slot = trouble.lock().unwrap_or_else(PoisonError::into_inner);
             *slot = result.err().map(|error| error.to_string());
@@ -103,7 +111,7 @@ impl Writer {
         if *waiting {
             if self.lock.is_none() {
                 crate::make_folder(&self.folder)?;
-                self.lock = Some(crate::lock(&self.folder)?);
+                self.lock = Some(Lock::take(&self.folder)?);
             }
             // Neither waits for the other to work again.
             let log = self.log.write();

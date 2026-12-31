@@ -407,6 +407,7 @@ impl Studio {
             let why = "not saved: the file has changed on disk. Save again to write over it";
             return self.fail(why, None, cx);
         }
+        self.history.saving();
         if let Err(e) = std::fs::write(&self.path, text.as_bytes()) {
             return self.fail(format!("not saved: {e}"), None, cx);
         }
