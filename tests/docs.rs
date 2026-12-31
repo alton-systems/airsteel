@@ -4,7 +4,7 @@
 mod common;
 
 use airsteel_engine::pipewire::Asked;
-use airsteel_engine::protocol::{Reply, Request};
+use airsteel_engine::protocol::{InputReply, Reply, Request};
 use common::{Rig, wav};
 
 /// The code blocks of a language, in order.
@@ -94,7 +94,7 @@ fn the_messages_in_the_docs_are_good() {
     let [requests, replies] = docs[..] else {
         panic!("requests and replies in docs/protocol.md")
     };
-    assert_eq!(requests.lines().count(), 9);
+    assert_eq!(requests.lines().count(), 13);
     for line in requests.lines() {
         Request::parse(line).unwrap();
     }
@@ -119,6 +119,29 @@ fn the_messages_in_the_docs_are_good() {
             message: "no score loaded yet".into(),
         },
         Reply::Xrun { count: 1 },
+        Reply::Inputs {
+            inputs: vec![InputReply {
+                id: "alsa_input.usb-interface.analog-stereo".into(),
+                name: "An interface".into(),
+                channels: 2,
+                default: true,
+                latency_ms: Some(3.2),
+            }],
+        },
+        Reply::Armed {
+            input: "alsa_input.usb-interface.analog-stereo".into(),
+            channels: vec![1],
+            latency_ms: Some(3.2),
+        },
+        Reply::Recording {
+            file: "./gravacoes/teste-1.wav".into(),
+        },
+        Reply::Take {
+            file: Some("./gravacoes/teste-1.wav".into()),
+            seconds: 7.5,
+            peak: 0.5,
+            slip_ms: 0.0,
+        },
     ];
     let sent: Vec<String> = sent.iter().map(Reply::to_line).collect();
     assert_eq!(replies.lines().collect::<Vec<_>>(), sent);

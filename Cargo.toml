@@ -20,7 +20,8 @@ exclude = ["studio"]
 
 [dependencies]
 audio_thread_priority = { version = "0.38.0", default-features = false }
-cpal = "0.18.2"
+# "pulseaudio" is for the inputs alone: src/input.rs.
+cpal = { version = "0.18.2", features = ["pulseaudio"] }
 fundsp = { version = "0.23.0", default-features = false, features = ["std"] }
 hound = "3.5.1"
 notify = "9.0.1"
