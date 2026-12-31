@@ -67,6 +67,9 @@ and `test` in here too.
 - **What the studio says is never cut.** A long message takes more lines, over
   what is above it, and in a narrow window the keys at the bottom give way.
   [A mistake in a window 720 px wide](screenshots/narrow.png).
+- **A song that changes while it plays keeps its place**: with bars put in or
+  taken out before what is heard, it goes on in the same section, at the bar that
+  comes next in it, and the count in the top bar moves.
 - **Sending doesn't start the music.** Stopped, what was sent is what
   `ctrl-space` plays.
 - **The notes** are a piano roll for `notes` and a step grid for `steps`. They

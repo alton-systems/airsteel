@@ -4,6 +4,8 @@
 
 use std::rc::Rc;
 
+use airsteel_engine::play::Playable;
+
 use crate::listen::Listen;
 use crate::score::{Edit, Key, Playing, Read};
 
@@ -137,8 +139,10 @@ impl Session {
     }
 
     /// What to load into the engine, if there is something that it doesn't
-    /// have, and which of its tracks start silent.
-    pub fn give(&mut self) -> Option<(u64, &Read, &[usize])> {
+    /// have, which of its tracks start silent, and the bar to go on from,
+    /// from 1, if it isn't the next one.
+    pub fn give(&mut self) -> Option<(u64, &Read, &[usize], Option<u64>)> {
+        let from = self.go_on();
         let ready = self.ready.as_mut()?;
         if self.given.iter().any(|given| given.id == ready.id) {
             return None;
@@ -149,7 +153,15 @@ impl Session {
         }
         ready.silent = self.listen.silent(&ready.keys);
         self.given.push(ready.clone());
-        Some((ready.id, &ready.read, &ready.silent))
+        Some((ready.id, &ready.read, &ready.silent, from))
+    }
+
+    /// Who edits the chorus that they hear stays in it, wherever it is now.
+    fn go_on(&self) -> Option<u64> {
+        let ((_, bar, _), now) = (self.step?, self.sounding()?);
+        let new = &self.ready.as_ref()?.read.song;
+        // The front counts from 0.
+        Some(new.go_on(&now.read.song, bar - 1)? + 1)
     }
 
     /// Whether there is a score to play. From here on, its steps count.
@@ -283,7 +295,7 @@ mod tests {
         };
         let mut session = Session::default();
         session.send("1", song(&["kick", "congas"]));
-        let (first, _, silent) = session.give().unwrap();
+        let (first, _, silent, _) = session.give().unwrap();
         assert!(silent.is_empty());
         session.play();
         session.step(first, 1, 1);
@@ -294,13 +306,48 @@ mod tests {
         assert!(session.hush().is_empty(), "it was told");
         session.now = None;
         session.send("2", song(&["congas", "kick"]));
-        let (second, _, silent) = session.give().unwrap();
+        let (second, _, silent, _) = session.give().unwrap();
         assert_eq!(silent, [1]);
         // It plays, and of the one before the last notes still sound.
         session.step(second, 2, 1);
         session.listen.clear();
         assert_eq!(session.hush(), [(first, vec![]), (second, vec![])]);
         assert_eq!(session.listening(), None);
+    }
+
+    #[test]
+    fn a_song_that_changes_goes_on_from_the_same_place() {
+        let song = |intro: u32, order: &str| {
+            let source = format!(
+                "(tempo 120) (steps-per-bar 1) (track \"a\" (instrument \"hat\"))
+                 (define intro (section \"intro\" {intro} (play \"a\" \"x\")))
+                 (define verse (section \"verse\" 4 (play \"a\" \"X\")))
+                 (song {order})"
+            );
+            Read::new(Song::read(&source).unwrap())
+        };
+        let mut session = Session::default();
+        session.send("1", song(4, "intro verse"));
+        let (first, .., from) = session.give().unwrap();
+        assert_eq!(from, None, "it starts at the start");
+        session.play();
+        // The second bar of the verse plays, and the intro loses three.
+        session.step(first, 6, 1);
+        session.send("2", song(1, "intro verse"));
+        assert_eq!(session.give().unwrap().3, Some(4));
+        // Another change before that one is heard: still from what plays.
+        session.send("3", song(2, "intro verse"));
+        let (third, .., from) = session.give().unwrap();
+        assert_eq!(from, Some(5));
+        session.step(third, 5, 1);
+        assert_eq!(session.position(), Some((5, 1)));
+        // Nothing before it moved, so the count goes on.
+        session.send("4", song(2, "intro verse intro"));
+        assert_eq!(session.give().unwrap().3, None);
+        // Stopped, it starts at the start.
+        session.stop();
+        session.send("5", song(1, "intro verse"));
+        assert_eq!(session.give().unwrap().3, None);
     }
 
     #[test]

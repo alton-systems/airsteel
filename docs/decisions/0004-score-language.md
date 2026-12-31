@@ -313,5 +313,6 @@ They are built in that order, each in its own pull request.
   front. Both are what 64 full tracks of 64 bars had.
 - **`airsteel render`** is new: `airsteel-engine render` can't know where a song
   ends.
-- **The studio plays songs, and doesn't keep the place yet.** It loads without
-  the `bar`; `Playable::go_on` gives it.
+- **The studio keeps the place too**, with the same `Playable::go_on` as
+  `airsteel play`: a change sent while a song plays goes on from the same bar of
+  the same section.

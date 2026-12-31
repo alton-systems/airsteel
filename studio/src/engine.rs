@@ -74,9 +74,14 @@ impl Engine {
         (Self { requests }, asked)
     }
 
-    /// The tracks in `mute` start silent.
-    pub fn load(&self, id: u64, score: Value, mute: &[usize]) {
-        let load = json!({"v": VERSION, "type": "load", "id": id, "mute": mute, "score": score});
+    /// The tracks in `mute` start silent. It goes on from `bar`, from 1, or
+    /// from the next one.
+    pub fn load(&self, id: u64, score: Value, mute: &[usize], bar: Option<u64>) {
+        let mut load =
+            json!({"v": VERSION, "type": "load", "id": id, "mute": mute, "score": score});
+        if let Some(bar) = bar {
+            load["bar"] = bar.into();
+        }
         self.request(load);
     }
 
