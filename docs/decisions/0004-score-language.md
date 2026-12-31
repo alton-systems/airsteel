@@ -234,7 +234,7 @@ The piano roll writes notes, with the rests that the score already has.
 
 Decided over [`score-language-2.md`](../research/score-language-2.md), which
 looked at how others write each. What is chosen is its proposal B, with other
-names and one other answer. Nothing of it is built yet.
+names and one other answer. Sections are built; see the end.
 
 ```scheme
 (track "bass" (instrument "synth") (gain 0.3))
@@ -295,3 +295,23 @@ names and one other answer. Nothing of it is built yet.
 - **`shift` catches at halves, thirds and quarters of a step.**
 
 They are built in that order, each in its own pull request.
+
+**Sections, as built**
+
+- **A pattern under the whole song must fit it too**, as in a section. Else the
+  song wouldn't start again as it began.
+- **A track that no section plays, and with no pattern, is an error**, and so is
+  one that plays in sections when there is no `song`.
+- **Every section is checked, also one that no song uses**, if it has a name at
+  the top level or a form returns it. One in neither is lost.
+- **The place is the section's name and which time it plays**, and the bar in it.
+  When there are fewer of it, the last; when it is gone or too short, what came
+  after it.
+- **The engine takes 512 bars in a pattern**, a quarter of an hour at 130, and not
+  64. So that a full score takes no more memory than before, there is a limit on
+  all of it: 2097152 notes in the engine, and 262144 steps and notes in the
+  front. Both are what 64 full tracks of 64 bars had.
+- **`airsteel render`** is new: `airsteel-engine render` can't know where a song
+  ends.
+- **The studio plays songs, and doesn't keep the place yet.** It loads without
+  the `bar`; `Playable::go_on` gives it.

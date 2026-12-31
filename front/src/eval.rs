@@ -6,6 +6,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
+use airsteel_engine::score::MAX_BARS_PER_PATTERN;
 use ashilla::{Data, Error as Ashilla, Host, Limits, Package, Place, locate};
 
 use crate::error::{Error, Wrong, position};
@@ -25,14 +26,24 @@ const MAX_USES: usize = 10_000;
 
 /// What the macro `track` calls.
 const TRACK: &str = "%track";
+const SECTION: &str = "section";
+const PLAY: &str = "play";
+const SONG: &str = "song";
 const SETTINGS: [&str; 4] = ["tempo", "steps-per-bar", "beats-per-bar", "swing"];
 
-/// How a function that makes a pattern is written.
+fn makes_pattern(function: &str) -> bool {
+    matches!(function, "bars" | "times" | "transpose")
+}
+
+/// How a function that takes other than one value is written.
 fn written(function: &str) -> Option<&'static str> {
     match function {
         "bars" => Some("(bars pattern ...)"),
         "times" => Some("(times 4 pattern)"),
         "transpose" => Some("(transpose -2 pattern)"),
+        SECTION => Some("(section \"verse\" 8 (play \"track\" pattern) ...)"),
+        PLAY => Some("(play \"track\" pattern)"),
+        SONG => Some("(song verse chorus ...)"),
         _ => None,
     }
 }
@@ -65,7 +76,7 @@ impl Form {
     pub fn error(&self, message: impl Into<String>) -> Error {
         Error {
             line: Some(self.line),
-            form: Some(self.head.clone()),
+            form: Some(self.head.as_str().into()),
             message: message.into(),
             ..Error::default()
         }
@@ -96,11 +107,53 @@ pub struct RawTrack {
     pub form: Form,
 }
 
+/// Where something was made, for an error in it.
+#[derive(Debug, Clone)]
+pub struct Site {
+    form: Form,
+    /// The first byte of the call.
+    at: Option<usize>,
+}
+
+impl Site {
+    /// At `wrong.at`, or at the call.
+    pub fn error(&self, source: &str, wrong: Wrong) -> Error {
+        Error {
+            bar: wrong.bar,
+            ..self
+                .form
+                .error(wrong.message)
+                .at(source, wrong.at.or(self.at))
+        }
+    }
+}
+
+/// `(section "name" bars (play ...) ...)`, whose tracks aren't looked for yet.
+#[derive(Debug)]
+pub struct RawSection {
+    pub name: String,
+    pub bars: u32,
+    pub plays: Vec<RawPlay>,
+    pub site: Site,
+}
+
+/// `(play "track" pattern)`.
+#[derive(Debug)]
+pub struct RawPlay {
+    pub track: Found,
+    pub pattern: Arg,
+    pub site: Site,
+}
+
 /// What the forms of a file returned.
 #[derive(Debug, Default)]
 pub struct Evaluated {
     pub settings: Vec<(RawField, Form)>,
     pub tracks: Vec<RawTrack>,
+    /// Those that a song has or a form returned, each once.
+    pub sections: Vec<RawSection>,
+    /// Their places in that list, in the order of the song.
+    pub song: Option<(Vec<usize>, Site)>,
     /// What `bars`, `times` and `transpose` made, of what was returned. A
     /// pattern refers only to those before it.
     pub made: Vec<Made>,
@@ -126,6 +179,7 @@ fn evaluate_within(source: &str, limits: Limits) -> Result<Evaluated, Error> {
             calls: Vec::new(),
             uses: HashMap::new(),
             patterns: HashMap::new(),
+            sections: HashMap::new(),
             evaluated: Evaluated::default(),
         };
         for (start, end) in locate::expressions(source) {
@@ -139,6 +193,7 @@ fn evaluate_within(source: &str, limits: Limits) -> Result<Evaluated, Error> {
             reading.add_calls(package).map_err(|e| form.error(e))?;
             reading.take(package, returned, &mut Vec::new())?;
         }
+        reading.keep_named(package)?;
         reading.finish()
     });
     run.value
@@ -153,6 +208,9 @@ fn package(host: &Host, limits: Limits) -> Result<Package, Ashilla> {
     package.constructor("times", 2..=2)?;
     package.constructor("transpose", 2..=2)?;
     package.constructor(TRACK, 1..)?;
+    package.constructor(SECTION, 2..)?;
+    package.constructor(PLAY, 2..=2)?;
+    package.constructor(SONG, 1..)?;
     for name in SETTINGS {
         package.constructor(name, ..)?;
     }
@@ -209,6 +267,8 @@ struct Reading<'a> {
     uses: HashMap<String, u32>,
     /// From the number of a pattern's call to its place in `made`.
     patterns: HashMap<u64, usize>,
+    /// The same for a section's, in `sections`.
+    sections: HashMap<u64, usize>,
     evaluated: Evaluated,
 }
 
@@ -248,14 +308,25 @@ impl Reading<'_> {
 
     /// An error in what a call made: at `wrong.at`, or at the call.
     fn error(&self, serial: u64, wrong: Wrong) -> Error {
-        let call = self.call(serial);
-        let at = wrong.at.or(call.at.as_ref().map(|at| at.start));
-        self.forms[call.form]
-            .error(wrong.message)
-            .at(self.source, at)
+        self.site(serial).error(self.source, wrong)
     }
 
-    /// Takes what a form returned: a track, a setting, or a list of them, at
+    fn site(&self, serial: u64) -> Site {
+        let call = self.call(serial);
+        Site {
+            form: self.forms[call.form].clone(),
+            at: call.at.as_ref().map(|at| at.start),
+        }
+    }
+
+    /// Notes that a form returned what a call made, and says if one had
+    /// already.
+    fn returned(&mut self, serial: u64) -> bool {
+        std::mem::replace(&mut self.calls[serial as usize - 1].returned, true)
+    }
+
+    /// Takes what a form returned: a track, a setting, a section, the song, or
+    /// a list of them, at
     /// `path` in its result. A pattern is checked, though it plays nowhere
     /// yet. The rest is of no use to a score.
     fn take(
@@ -276,12 +347,21 @@ impl Reading<'_> {
             Data::Made(made) => *made,
             _ => return Ok(()),
         };
-        if written(&made.name).is_some() {
+        if makes_pattern(&made.name) {
             self.pattern(package, &mut made, path)?;
             return Ok(());
         }
+        match made.name.as_str() {
+            SECTION => return self.section(package, made, path).map(drop),
+            SONG => return self.song(package, made, path),
+            PLAY => {
+                let what = format!("a `play` goes in a section: {}", written(SECTION).unwrap());
+                return Err(self.error(made.serial, what.into()));
+            }
+            _ => {}
+        }
         let serial = made.serial;
-        let again = std::mem::replace(&mut self.calls[serial as usize - 1].returned, true);
+        let again = self.returned(serial);
         let form = self.forms[self.call(serial).form].clone();
         if made.name != TRACK {
             let values = self.found(package, made.args, 0, path)?;
@@ -340,7 +420,7 @@ impl Reading<'_> {
         for (i, mut data) in values.into_iter().enumerate().skip(first) {
             path.push(i);
             let made = match &mut data {
-                Data::Made(made) if written(&made.name).is_some() => {
+                Data::Made(made) if makes_pattern(&made.name) => {
                     Some(self.pattern(package, made, path)?)
                 }
                 _ => None,
@@ -372,24 +452,224 @@ impl Reading<'_> {
         Ok(id)
     }
 
+    /// The place in the list of a section, which is at `path`, put there if it
+    /// is new.
+    fn section(
+        &mut self,
+        package: &Package,
+        mut made: ashilla::Made,
+        path: &mut Vec<usize>,
+    ) -> Result<usize, Error> {
+        let serial = made.serial;
+        self.returned(serial);
+        if let Some(id) = self.sections.get(&serial) {
+            return Ok(*id);
+        }
+        let given = made.args.split_off(2);
+        let head = self.found(package, made.args, 0, path)?;
+        let not = |what: &str, given: &Found| Wrong {
+            message: format!(
+                "{what}, not {}: it is written {}",
+                shown(&given.data),
+                written(SECTION).unwrap()
+            ),
+            at: given.at.as_ref().map(|at| at.start),
+            ..Wrong::default()
+        };
+        let Data::Str(name) = &head[0].data else {
+            return Err(self.error(serial, not("a section's name is a string", &head[0])));
+        };
+        let bars = head[1].data.as_int().and_then(|n| u32::try_from(n).ok());
+        let Some(bars) = bars.filter(|n| (1..=MAX_BARS_PER_PATTERN).contains(n)) else {
+            let what = format!("a section has from 1 to {MAX_BARS_PER_PATTERN} bars");
+            return Err(self.error(serial, not(&what, &head[1])));
+        };
+        let mut plays = Vec::new();
+        for (i, play) in given.into_iter().enumerate() {
+            path.push(i + 2);
+            self.plays(package, serial, play, path, &mut plays)?;
+            path.pop();
+        }
+        let id = self.evaluated.sections.len();
+        self.evaluated.sections.push(RawSection {
+            name: name.clone(),
+            bars,
+            plays,
+            site: self.site(serial),
+        });
+        self.sections.insert(serial, id);
+        Ok(id)
+    }
+
+    /// Takes a `play` of the section number `section`, or a list of them.
+    fn plays(
+        &mut self,
+        package: &Package,
+        section: u64,
+        given: Data,
+        path: &mut Vec<usize>,
+        plays: &mut Vec<RawPlay>,
+    ) -> Result<(), Error> {
+        let made = match given {
+            Data::List(items) => {
+                for (i, item) in items.into_iter().enumerate() {
+                    path.push(i);
+                    self.plays(package, section, item, path, plays)?;
+                    path.pop();
+                }
+                return Ok(());
+            }
+            Data::Made(made) if made.name == PLAY => *made,
+            other => {
+                let wrong = Wrong {
+                    message: format!(
+                        "a section has a `play` for each track, not {}: it is written {}",
+                        shown(&other),
+                        written(SECTION).unwrap()
+                    ),
+                    at: self.place_of(package.place(path)).map(|at| at.start),
+                    ..Wrong::default()
+                };
+                return Err(self.error(section, wrong));
+            }
+        };
+        let serial = made.serial;
+        self.returned(serial);
+        let args = self.found(package, made.args, 0, path)?;
+        let Ok([track, pattern]) = <[Found; 2]>::try_from(args) else {
+            unreachable!("`play` takes two values");
+        };
+        let not = |what: &str, given: &Found| Wrong {
+            message: format!("{what}, not {}", shown(&given.data)),
+            at: given.at.as_ref().map(|at| at.start),
+            ..Wrong::default()
+        };
+        if track.data.as_str().is_none() {
+            let what = "`play` takes the name of a track first, a string";
+            return Err(self.error(serial, not(what, &track)));
+        }
+        let Some(pattern) = Arg::new(&pattern) else {
+            return Err(self.error(serial, not("`play` takes a pattern", &pattern)));
+        };
+        plays.push(RawPlay {
+            track,
+            pattern,
+            site: self.site(serial),
+        });
+        Ok(())
+    }
+
+    fn song(
+        &mut self,
+        package: &Package,
+        made: ashilla::Made,
+        path: &mut Vec<usize>,
+    ) -> Result<(), Error> {
+        self.returned(made.serial);
+        if self.evaluated.song.is_some() {
+            return Err(self.error(made.serial, "`song` is given twice".to_owned().into()));
+        }
+        let mut order = Vec::new();
+        for (i, section) in made.args.into_iter().enumerate() {
+            path.push(i);
+            match section {
+                Data::Made(section) if section.name == SECTION => {
+                    order.push(self.section(package, *section, path)?);
+                }
+                other => {
+                    let wrong = Wrong {
+                        message: format!(
+                            "`song` takes sections, not {}: it is written {}",
+                            shown(&other),
+                            written(SONG).unwrap()
+                        ),
+                        at: self.place_of(package.place(path)).map(|at| at.start),
+                        ..Wrong::default()
+                    };
+                    return Err(self.error(made.serial, wrong));
+                }
+            }
+            path.pop();
+        }
+        self.evaluated.song = Some((order, self.site(made.serial)));
+        Ok(())
+    }
+
+    /// A section that no form returned isn't lost if it has a name: it waits
+    /// for a song. So if one seems lost, this looks at what each name that was
+    /// defined at the top level has.
+    fn keep_named(&mut self, package: &mut Package) -> Result<(), Error> {
+        let lost = |call: &Call| !call.returned && call.name == SECTION;
+        if !self.calls.iter().any(lost) {
+            return Ok(());
+        }
+        for i in 0..self.forms.len() {
+            let source = self.source;
+            // One that can't be given to the host, such as a function, has
+            // no section.
+            if let Some(name) = defined(&source[self.forms[i].at.clone()])
+                && let Ok(value) = package.run(name)
+            {
+                self.keep(package, value, &mut Vec::new())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn keep(&mut self, package: &Package, value: Data, path: &mut Vec<usize>) -> Result<(), Error> {
+        match value {
+            Data::List(items) => {
+                for (i, item) in items.into_iter().enumerate() {
+                    path.push(i);
+                    self.keep(package, item, path)?;
+                    path.pop();
+                }
+            }
+            Data::Made(made) if made.name == SECTION => {
+                self.section(package, *made, path)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// What the whole file returned, unless a track or a setting is in none
     /// of it.
     fn finish(self) -> Result<Evaluated, Error> {
-        let lost = self
-            .calls
-            .iter()
-            .position(|call| !call.returned && written(&call.name).is_none());
-        let Some(i) = lost else {
+        let lost = |i: &usize| {
+            let call = &self.calls[*i];
+            !call.returned && !makes_pattern(&call.name)
+        };
+        // With a song or a section, what is in it is lost too, and was made
+        // first.
+        let rank = |i: &usize| match self.calls[*i].name.as_str() {
+            SONG => 0,
+            SECTION => 1,
+            _ => 2,
+        };
+        let Some(i) = (0..self.calls.len()).filter(lost).min_by_key(rank) else {
             return Ok(self.evaluated);
         };
         let message = match self.calls[i].name.as_str() {
             TRACK => "no form returns this track, so it wouldn't play: \
                       return it, or a list of tracks (with `map`, not `for-each`)"
                 .to_owned(),
+            SECTION => "this section is lost: put it in the `song`, or give it a name \
+                        with `define`"
+                .to_owned(),
+            PLAY => "this `play` is in no section, so it wouldn't play".to_owned(),
             name => format!("no form returns this `{name}`, so it would do nothing"),
         };
         Err(self.error(i as u64 + 1, message.into()))
     }
+}
+
+/// The name that a form gives to something: `verse`, of `(define verse ...)`.
+fn defined(form: &str) -> Option<&str> {
+    let rest = form.strip_prefix("(define")?;
+    let name = rest.trim_start();
+    let end = name.find(|c: char| c.is_whitespace() || "()\";'".contains(c))?;
+    (name.len() < rest.len() && end > 0).then(|| &name[..end])
 }
 
 fn not_a_field() -> Wrong {
@@ -400,6 +680,9 @@ fn not_a_field() -> Wrong {
 pub fn shown(data: &Data) -> String {
     match data {
         Data::Made(made) if made.name == TRACK => "a track".into(),
+        Data::Made(made) if [SECTION, SONG].contains(&made.name.as_str()) => {
+            format!("a {}", made.name)
+        }
         Data::Made(made) => format!("what `{}` gives", made.name),
         data => data.to_string(),
     }
@@ -455,9 +738,7 @@ impl Arg {
 
 #[cfg(test)]
 mod tests {
-    use airsteel_engine::score::{
-        MAX_CHORD, MAX_SCORE_BYTES, MAX_STEPS_PER_BAR, MAX_TRACKS,
-    };
+    use airsteel_engine::score::{MAX_CHORD, MAX_SCORE_BYTES, MAX_STEPS_PER_BAR, MAX_TRACKS};
 
     use super::*;
 
@@ -466,9 +747,7 @@ mod tests {
 
     /// 64 bars, each a string of its own, with every step a chord of eight.
     fn bars(of: impl Fn(u32) -> String) -> String {
-        (0..BARS)
-            .map(|bar| format!("\"{}\"\n", of(bar)))
-            .collect()
+        (0..BARS).map(|bar| format!("\"{}\"\n", of(bar))).collect()
     }
 
     /// Each track written out, as an AI would: 64 bars of sixteen notes.

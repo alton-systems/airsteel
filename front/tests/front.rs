@@ -66,8 +66,13 @@ fn each_example_is_the_same_score_as_its_toml() {
         if file.extension().is_none_or(|e| e != "airs") {
             continue;
         }
+        let song = song(&read(&file));
+        // TOML has no sections.
+        if song.arrangement.is_some() {
+            continue;
+        }
         let toml = Score::from_toml(&read(file.with_extension("toml"))).unwrap();
-        assert_eq!(*song(&read(&file)).score(), toml, "{}", file.display());
+        assert_eq!(*song.score(), toml, "{}", file.display());
         count += 1;
     }
     assert!(count >= 2, "only {count} examples");
@@ -854,8 +859,21 @@ fn spoiled_scores_are_refused_or_read() {
         "(define a ",
         "define",
         "state",
+        "(section \"a\" 2 ",
+        "(section ",
+        "(play \"hat\" ",
+        "(play \"kick\" \"x...............\")",
+        "(song verse ",
+        "verse",
+        "drop",
+        "(song ",
     ];
-    let examples = ["examples/tamborzao.airs", "examples/trap-hats.airs"].map(read);
+    let examples = [
+        "examples/tamborzao.airs",
+        "examples/trap-hats.airs",
+        "examples/song.airs",
+    ]
+    .map(read);
     // `SplitMix64`, as in the engine's fuzzer.
     let mut state = 0u64;
     let mut below = |n: usize| {
@@ -867,7 +885,7 @@ fn spoiled_scores_are_refused_or_read() {
     };
     let mut good = 0;
     for _ in 0..1_500 {
-        let mut text: Vec<char> = examples[below(2)].chars().collect();
+        let mut text: Vec<char> = examples[below(3)].chars().collect();
         for _ in 0..1 + below(3) {
             let at = below(text.len());
             let end = (at + below(6)).min(text.len());
