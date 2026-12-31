@@ -73,8 +73,6 @@ impl Studio {
             let _ = this.update_in(cx, |this, window, cx| match text {
                 Ok(text) => {
                     this.release(cx);
-                    // A version isn't what a crash left.
-                    this.waits = false;
                     let change = Change::between(this.history.text(), &text);
                     this.history.act(&text);
                     this.change(change, window, cx);

@@ -48,7 +48,12 @@ and `test` in here too.
   its line and column. A click on the message goes there.
 - **The top bar says when they differ**: `unsaved`, and whether it plays `this`,
   the text as it is here, `the file`, or `an older text`, neither of them. It
-  goes by what is heard, so a change counts once its bar has started.
+  goes by what is heard, so a change counts once its bar has started. In a
+  narrow window it is short: `*` for unsaved, and `▶ this`, `▶ file` or
+  `▶ older`.
+- **What the studio says is never cut.** A long message takes more lines, over
+  what is above it, and in a narrow window the keys at the bottom give way.
+  [A mistake in a window 720 px wide](screenshots/narrow.png).
 - **Sending doesn't start the music.** Stopped, what was sent is what
   `ctrl-space` plays.
 - **The notes** are a piano roll for `notes` and a step grid for `steps`. They
@@ -69,8 +74,8 @@ and `test` in here too.
   cursor, or erasing after writing starts another.
 - **Undo is there the next day.** It is written as it happens, so what wasn't
   saved comes back too, after closing or a crash. It is marked as unsaved, the
-  line at the bottom says so, and what plays is still the file: what came back,
-  with any gesture on it, is heard only after `ctrl-enter` or a save.
+  line at the bottom says so, and what plays is still the file. What came back
+  waits for `ctrl-enter`, a save, or a gesture, which sends all of the text.
 - **Every save is a version.** The list has the newest first, with when it was,
   who made it, `you` or `outside`, and a line between a session and the one
   before. A click goes back to one: it is an action like any other, so undo
