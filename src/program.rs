@@ -85,6 +85,30 @@ impl Program {
         })
     }
 
+    /// A bar of clicks to count in with, the first one higher. It takes the
+    /// tempo of the score it is played before.
+    pub fn click(beats_per_bar: u32) -> Self {
+        let track = |notes: String| {
+            format!(
+                "[[track]]\ninstrument = \"synth\"\nwave = \"sine\"\ngain = 0.6\n\
+                 attack = 0.001\ndecay = 0.04\nsustain = 0\nnotes = \"{notes}\"\n"
+            )
+        };
+        let rest = beats_per_bar - 1;
+        let mut text = format!(
+            "tempo = 120\nsteps_per_bar = {beats_per_bar}\nbeats_per_bar = {beats_per_bar}\n"
+        );
+        if rest == 0 {
+            text += &track("91".into());
+        } else {
+            text += &track(format!("91 .:{rest}"));
+            text += &track(format!(".{}", " 84".repeat(rest as usize)));
+        }
+        let score = Score::from_toml(&text).expect("a score like any other");
+        let mut no_samples = SampleBank::new(48_000, "");
+        Self::new(&score, &mut no_samples).expect("it has no samples")
+    }
+
     /// Only these are muted.
     pub fn mute(&mut self, muted: Tracks) {
         for (i, track) in self.tracks.iter_mut().enumerate() {

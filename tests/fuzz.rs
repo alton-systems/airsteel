@@ -5,16 +5,18 @@
 mod common;
 
 use std::collections::{HashSet, VecDeque};
+use std::num::NonZeroU32;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use airsteel_engine::engine::Happening;
-use airsteel_engine::link::Step;
+use airsteel_engine::link::{Mark, Step};
 use airsteel_engine::program::Program;
 use airsteel_engine::protocol::{Request, read_line};
 use airsteel_engine::sample::{SampleBank, decode_wav};
 use airsteel_engine::score::{Score, Tempo, Tracks};
+use airsteel_engine::sequencer::Take;
 use airsteel_engine::voice::VOICES;
 use common::{Rig, tmp, wav};
 
@@ -58,7 +60,10 @@ const BASS_808: &str = "tempo = 130\nsteps_per_bar = 8\nswing = 60\n[[track]]\n\
      duck_release = 0.1\nnotes = \"33:3@110~ 36:2 .:2 40~\"\n\
      [[track]]\nname = \"kick\"\ninstrument = \"kick\"\nsteps = \"X.o*3xX*8...\"\n";
 
-const REQUESTS: [&str; 10] = [
+const REQUESTS: [&str; 13] = [
+    r#"{"v":1,"type":"arm","input":"mic","channels":[1,2]}"#,
+    r#"{"v":1,"type":"record","bar":5,"bars":4,"count_in":"score","song":"teste"}"#,
+    r#"{"v":1,"type":"inputs"}"#,
     r#"{"v":1,"type":"load","score":{"tempo":120,"steps_per_bar":4,"track":[{"instrument":"kick","steps":"x..."},{"instrument":"synth","wave":"sine","notes":"60+64:2@90 . 36","gain":0.5}]}}"#,
     r#"{"v":1,"type":"load","id":7,"score":{"tempo":90,"steps_per_bar":2}}"#,
     r#"{"v":1,"type":"play"}"#,
@@ -232,6 +237,9 @@ enum Action {
     Mute(Option<u64>, usize),
     /// A track's, in thousandths.
     Gain(Option<u64>, usize, u32),
+    /// A take from this bar, so many bars long, or 0 for no end. A click with
+    /// so many beats counts in, or the score for 0.
+    Record(u64, u32, u32),
     /// This many frames pass, in one callback.
     Run(usize),
 }
@@ -250,7 +258,12 @@ impl Action {
                     _ => Self::Gain(of, rng.below(6), rng.below(2_001) as u32),
                 }
             }
-            8..=9 => Self::Run(1 + rng.below(40)),
+            8 => Self::Record(
+                rng.below(5) as u64,
+                rng.below(4) as u32,
+                rng.below(5) as u32,
+            ),
+            9 => Self::Run(1 + rng.below(40)),
             _ => Self::Run(1 + rng.below(4_000)),
         }
     }
@@ -263,6 +276,7 @@ impl Action {
             Self::Tempo(milli) => format!("tempo {milli}"),
             Self::Mute(of, track) => format!("mute {track}{}", id_at_the_end(of)),
             Self::Gain(of, track, gain) => format!("gain {track} {gain}{}", id_at_the_end(of)),
+            Self::Record(bar, bars, beats) => format!("record {bar} {bars} {beats}"),
             Self::Run(frames) => format!("run {frames}"),
         }
     }
@@ -285,6 +299,7 @@ impl Action {
                 let (track, gain) = (number() as usize, number() as u32);
                 Self::Gain(maybe(), track, gain)
             }
+            "record" => Self::Record(number(), number() as u32, number() as u32),
             "run" => Self::Run(number() as usize),
             _ => panic!("what is {line:?}?"),
         }
@@ -462,7 +477,42 @@ struct Model {
     pending: Option<Expected>,
     /// The hits still to come of the steps that have started.
     due: VecDeque<Due>,
+    take: Option<ExpectedTake>,
+    /// Every one so far that wasn't compared yet.
+    marks: Vec<Mark>,
+    /// The frame it stopped on last.
+    stopped: u64,
     frame: u64,
+}
+
+struct ExpectedTake {
+    bar: u64,
+    bars: u32,
+    click: bool,
+    /// Bars that have started since the record: the first counts in.
+    started: u32,
+}
+
+/// What the click that counts in is, written here again.
+fn click(beats: u32, milli_bpm: u32) -> Expected {
+    let note = |step, pitch| (step, pitch, 1, 100.0 / 127.0, false, 1);
+    let track = |notes| ExpectedTrack {
+        length: beats,
+        swing: 50_000,
+        notes,
+    };
+    let mut tracks = vec![track(vec![note(0, 91)])];
+    if beats > 1 {
+        tracks.push(track((1..beats).map(|step| note(step, 84)).collect()));
+    }
+    Expected {
+        id: None,
+        from: None,
+        milli_bpm,
+        beats,
+        steps_per_bar: beats,
+        tracks,
+    }
 }
 
 impl Model {
@@ -483,7 +533,31 @@ impl Model {
                     (self.bar, self.step) = (0, 0);
                 }
             }
+            Action::Record(bar, bars, beats) => {
+                self.apply(Action::Stop);
+                let Some(score) = &self.current else {
+                    return;
+                };
+                if beats > 0 {
+                    let click = click(beats, score.milli_bpm);
+                    self.pending = self.current.replace(click);
+                }
+                self.apply(Action::Play);
+                self.bar = bar.saturating_sub(1);
+                self.take = Some(ExpectedTake {
+                    bar,
+                    bars,
+                    click: beats > 0,
+                    started: 0,
+                });
+            }
             Action::Stop => {
+                if self.take.take().is_some() {
+                    self.marks.push(Mark::Ends(self.frame));
+                }
+                if self.playing {
+                    self.stopped = self.frame;
+                }
                 self.playing = false;
                 self.due.clear();
                 if let Some(score) = self.pending.take() {
@@ -506,13 +580,32 @@ impl Model {
         // The engine rounds down; the rest is this sum's own error.
         let on_time = |exact: f64, frame: u64| (-0.001..1.001).contains(&(exact - frame as f64));
         for happening in log {
-            let (Happening::Step { frame, .. } | Happening::Note { frame, .. }) = *happening;
+            let (Happening::Step { frame, .. }
+            | Happening::Note { frame, .. }
+            | Happening::TakeStarts { frame }
+            | Happening::TakeEnds { frame }) = *happening;
             assert!(self.playing, "{happening:?} while stopped");
             assert!(
                 (self.frame..end).contains(&frame),
                 "{happening:?}, outside its callback"
             );
-            let (id, bar, step, swapped) = match *happening {
+            let (id, bar, step, swapped, is_click) = match *happening {
+                Happening::TakeStarts { frame } => {
+                    assert!(on_time(self.next, frame) && self.step == 0);
+                    let started = self.take.as_ref().map(|take| take.started);
+                    assert_eq!(started, Some(1), "a take after one bar, and once");
+                    self.marks.push(Mark::Starts(frame));
+                    continue;
+                }
+                Happening::TakeEnds { frame } => {
+                    assert!(on_time(self.next, frame) && self.step == 0);
+                    let take = self.take.take().expect("no take to end");
+                    assert!(take.bars > 0 && take.started == 1 + take.bars);
+                    self.marks.push(Mark::Ends(frame));
+                    self.apply(Action::Stop);
+                    self.stopped = frame;
+                    continue;
+                }
                 Happening::Note { track, note, .. } => {
                     // Tracks that swing apart take turns; within a track
                     // the notes keep their order.
@@ -543,8 +636,9 @@ impl Model {
                     bar,
                     step,
                     swapped,
+                    click,
                     ..
-                } => (id, bar, step, swapped),
+                } => (id, bar, step, swapped, click),
             };
             // A roll in a long step goes on after the next one starts.
             for due in &self.due {
@@ -571,6 +665,21 @@ impl Model {
                 let from = self.current.as_ref().and_then(|score| score.from);
                 self.bar = from.unwrap_or(self.bar);
             }
+            if let Some(take) = self.take.as_mut().filter(|_| self.step == 0) {
+                take.started += 1;
+                assert!(
+                    take.bars == 0 || take.started <= 1 + take.bars,
+                    "a take that goes on"
+                );
+                if take.started == 2 {
+                    self.bar = take.bar;
+                    let started = Mark::Starts(frame);
+                    assert_eq!(self.marks.last(), Some(&started), "a start untold");
+                }
+            }
+            let take = self.take.as_ref();
+            let counts_in = take.is_some_and(|take| take.click && take.started == 1);
+            assert_eq!(is_click, counts_in, "a click only counts in");
             assert_eq!((bar, step), (self.bar, self.step), "a step lost or doubled");
             let score = self.current.as_ref().expect("playing needs a score");
             assert_eq!(id, score.id, "the step of another score");
@@ -638,10 +747,12 @@ fn session(rate: u32, actions: &[Action]) {
         current: None,
         pending: None,
         due: VecDeque::new(),
+        take: None,
+        marks: Vec::new(),
+        stopped: 0,
         frame: 0,
     };
     let (mut loaded, mut freed, mut waiting) = (0, 0, 0);
-    let mut stopped_for = 0;
     for action in actions {
         let sent = match *action {
             Action::Load(seed) => {
@@ -653,6 +764,11 @@ fn session(rate: u32, actions: &[Action]) {
             }
             Action::Play => rig.controller.play(),
             Action::Stop => rig.controller.stop(),
+            Action::Record(bar, bars, beats) => rig.controller.record(Take {
+                bar,
+                bars: NonZeroU32::new(bars),
+                click: (beats > 0).then(|| Box::new(Program::click(beats))),
+            }),
             Action::Tempo(milli) => rig
                 .controller
                 .tempo(Tempo::from_bpm(f64::from(milli) / 1000.0).unwrap()),
@@ -671,13 +787,10 @@ fn session(rate: u32, actions: &[Action]) {
                 );
                 let voices = rig.callback.sounding_voices();
                 assert!(voices <= VOICES, "{voices} voices");
-                stopped_for = if model.playing {
-                    0
-                } else {
-                    stopped_for + frames
-                };
                 assert!(
-                    stopped_for <= rate as usize / 90 || voices == 0,
+                    model.playing
+                        || voices == 0
+                        || model.frame - model.stopped <= u64::from(rate) / 90,
                     "voices left sounding after a stop"
                 );
 
@@ -685,15 +798,23 @@ fn session(rate: u32, actions: &[Action]) {
                 let logged: Vec<Step> = log
                     .iter()
                     .filter_map(|h| match h {
+                        // The click isn't of a score, and goes untold.
+                        Happening::Step { click: true, .. } => None,
                         Happening::Step { id, bar, step, .. } => Some(Step {
                             id: *id,
                             bar: *bar,
                             step: *step,
                         }),
-                        Happening::Note { .. } => None,
+                        _ => None,
                     })
                     .collect();
                 assert_eq!(steps, logged, "the steps reported");
+                let marks: Vec<Mark> = std::iter::from_fn(|| rig.controller.next_mark()).collect();
+                assert_eq!(
+                    marks,
+                    std::mem::take(&mut model.marks),
+                    "the marks of takes"
+                );
 
                 freed += rig.controller.free_retired();
                 rig.bank.free_unused();
@@ -707,7 +828,8 @@ fn session(rate: u32, actions: &[Action]) {
         waiting += 1;
         assert_eq!(sent.is_ok(), waiting <= 64);
         if sent.is_ok() {
-            loaded += usize::from(matches!(action, Action::Load(_)));
+            let brings_one = matches!(action, Action::Load(_) | Action::Record(_, _, 1..));
+            loaded += usize::from(brings_one);
             model.apply(*action);
         }
     }
@@ -845,6 +967,9 @@ fn the_model_notices_a_difference() {
             current: None,
             pending: None,
             due: VecDeque::new(),
+            take: None,
+            marks: Vec::new(),
+            stopped: 0,
             frame: 0,
         };
         model.apply(Action::Load(7));

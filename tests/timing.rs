@@ -213,7 +213,7 @@ fn a_swap_can_say_the_bar_it_goes_on_from() {
         .iter()
         .filter_map(|h| match h {
             Happening::Note { frame, .. } => Some(*frame),
-            Happening::Step { .. } => None,
+            _ => None,
         })
         .collect();
     assert_eq!(notes, [0, 240_000, 288_000]);
