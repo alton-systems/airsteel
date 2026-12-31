@@ -26,7 +26,7 @@ pub struct Change {
 
 impl Change {
     /// The smallest change that makes `new` of `old`, in whole characters.
-    pub(crate) fn between(old: &str, new: &str) -> Change {
+    pub fn between(old: &str, new: &str) -> Change {
         let start: usize = old
             .chars()
             .zip(new.chars())
