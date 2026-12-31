@@ -24,10 +24,13 @@ It looks for `airsteel-engine` in `AIRSTEEL_ENGINE`, then beside itself, then in
 so that nobody who works on the engine waits for it: run `cargo fmt`, `clippy`
 and `test` in here too.
 
+![Steps just painted: heard, and not saved](screenshots/heard.png)
+
 | Key | What it does |
 |---|---|
 | `ctrl-space` | plays, and stops |
-| `ctrl-s` | saves; what plays changes at the next bar |
+| `ctrl-enter` | sends what is in the editor to the engine; it is heard from the next bar |
+| `ctrl-s` | saves, keeps a version, and sends it too |
 | `ctrl-r` | opens and closes the notes |
 | `ctrl-shift-r` | the notes over the whole window, and back |
 | `ctrl-shift-h` | opens and closes the list of versions |
@@ -36,14 +39,24 @@ and `test` in here too.
 | `ctrl`-scroll, `shift`-scroll | at full size, zooms sideways, and up and down |
 | `delete` | after a click in the notes, what is lit becomes a rest |
 
-- **What plays is what was saved.** With a mistake in it, the old music goes on,
-  and the mistake is marked at its line and column. A click on the message goes
-  there.
+- **What plays is what is in the editor**, and saving is apart. A gesture on the
+  notes, an undo, a redo and going back to a version are heard from the next bar
+  by themselves. What is typed waits for `ctrl-enter`, since half a word is
+  almost never a score. A gesture sends all of the text, with what was typed and
+  not sent.
+- **With a mistake in it, the old music goes on**, and the mistake is marked at
+  its line and column. A click on the message goes there.
+- **The top bar says when they differ**: `unsaved`, and whether it plays `this`,
+  the text as it is here, `the file`, or `an older text`, neither of them. It
+  goes by what is heard, so a change counts once its bar has started.
+- **Sending doesn't start the music.** Stopped, what was sent is what
+  `ctrl-space` plays.
 - **The notes** are a piano roll for `notes` and a step grid for `steps`. They
   never open by themselves. Open, they follow the cursor: its track, and its
   word. A click on a note takes the cursor to its word.
 - **The mouse writes the score.** Each gesture on the roll changes only the words
-  that it must, and one undo takes it back. It is heard once it is saved.
+  that it must, and one undo takes it back. A drag goes to the engine when
+  the button is up.
 - **A file that changed on disk** isn't written over without asking twice. What
   it had is then a version, and an undo away.
 
@@ -56,11 +69,12 @@ and `test` in here too.
   cursor, or erasing after writing starts another.
 - **Undo is there the next day.** It is written as it happens, so what wasn't
   saved comes back too, after closing or a crash. It is marked as unsaved, the
-  line at the bottom says so, and what plays is still the file.
+  line at the bottom says so, and what plays is still the file: what came back,
+  with any gesture on it, is heard only after `ctrl-enter` or a save.
 - **Every save is a version.** The list has the newest first, with when it was,
   who made it, `you` or `outside`, and a line between a session and the one
   before. A click goes back to one: it is an action like any other, so undo
-  leaves it, and it is heard once it is saved.
+  leaves it, and it is heard from the next bar.
 - **All of it is in `.airsteel/`**, beside the song. If it can't be written, the
   studio says so once and goes on: undo works while it is open, and saving and
   playing don't need it. How it is kept is in
@@ -125,7 +139,7 @@ and `test` in here too.
 ## How it is made
 
 ```
-src/session.rs   # what was read, saved and given to the engine; what plays
+src/session.rs   # what was read, and given to the engine; what plays
 src/score.rs     # from the text to the notes: edits, places
 src/gesture.rs   # from the notes to the text: what each gesture writes
 src/notes.rs     # where each note goes, and which one is under the pointer

@@ -5,10 +5,12 @@
 
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc::Receiver;
 
 use airsteel_history::Who;
 use gpui::{Modifiers, Point, TestAppContext, VisualTestContext};
 use gpui_component::Root;
+use serde_json::Value;
 
 use super::*;
 
@@ -181,6 +183,7 @@ impl<'a> Hands<'a> {
     }
 }
 
+const CAME_BACK: &str = "not saved the last time: ctrl-enter plays it, ctrl-s saves it";
 const BEAT: &str = "X . x*3 .  . o . .";
 
 #[gpui::test]
@@ -430,7 +433,7 @@ fn a_song_opened_again_has_its_undo(cx: &mut TestAppContext) {
     let mut hands = Hands::open(&song, cx);
     assert_eq!(hands.text(), typed);
     assert!(hands.unsaved());
-    assert_eq!(hands.says(), "not saved the last time: ctrl-s saves it");
+    assert_eq!(hands.says(), CAME_BACK);
     hands.press("ctrl-z");
     assert_eq!(hands.text(), clicked);
     assert!(!hands.unsaved());
@@ -506,7 +509,7 @@ fn every_save_is_a_version_to_go_back_to(cx: &mut TestAppContext) {
     hands.cx.run_until_parked();
     assert_eq!(hands.text(), first);
     assert!(hands.unsaved());
-    assert!(hands.says().contains("undo to leave it"));
+    assert!(hands.says().contains("undo leaves it"));
     assert_eq!(std::fs::read_to_string(&song).unwrap(), second);
     hands.press("ctrl-z");
     assert_eq!(hands.text(), second);
@@ -573,6 +576,391 @@ fn with_no_history_it_says_so_once_and_goes_on(cx: &mut TestAppContext) {
     assert!(hands.studio.update(hands.cx, ready));
 }
 
+/// The engine, as the studio sees it: what it was asked, and what it says.
+struct Ear {
+    asked: Receiver<Value>,
+    /// Those loaded, with their first track's steps.
+    last: Option<(u64, String)>,
+}
+
+impl Ear {
+    /// The studio plays, and the first step is heard.
+    fn on(hands: &mut Hands) -> Self {
+        let (engine, asked) = Engine::deaf();
+        hands
+            .studio
+            .update(hands.cx, |this, _| this.engine = Some(engine));
+        hands.press("ctrl-space");
+        let mut ear = Self { asked, last: None };
+        assert_eq!(ear.loads().len(), 1);
+        ear.bar(hands);
+        ear
+    }
+
+    /// The steps of the first track, of each score that came since.
+    fn loads(&mut self) -> Vec<String> {
+        let loads = self.asked.try_iter().filter(|r| r["type"] == "load");
+        let loads: Vec<_> = loads
+            .map(|load| {
+                let steps = load["score"]["track"][0]["steps"].as_str().unwrap();
+                (load["id"].as_u64().unwrap(), steps.to_owned())
+            })
+            .collect();
+        self.last = loads.last().cloned().or(self.last.take());
+        loads.into_iter().map(|(_, steps)| steps).collect()
+    }
+
+    /// The next bar starts, with the last score loaded.
+    fn bar(&mut self, hands: &mut Hands) {
+        let id = self.last.as_ref().unwrap().0;
+        hands.hear(Said::Step {
+            id,
+            bar: 1,
+            step: 1,
+        });
+    }
+}
+
+impl Hands<'_> {
+    fn hear(&mut self, said: Said) {
+        self.studio.update(self.cx, |this, cx| this.hear(said, cx));
+        self.cx.run_until_parked();
+    }
+
+    /// What the top bar says of what is here, saved and heard.
+    fn standing(&mut self) -> &'static str {
+        self.studio
+            .read_with(self.cx, |this, _| this.standing().unwrap_or(""))
+    }
+
+    fn song(&mut self) -> PathBuf {
+        self.studio.read_with(self.cx, |this, _| this.path.clone())
+    }
+
+    fn on_disk(&mut self) -> String {
+        std::fs::read_to_string(self.song()).unwrap()
+    }
+
+    fn cursor(&mut self, at: usize) {
+        self.studio.update_in(self.cx, |this, window, cx| {
+            this.editor.update(cx, |editor, cx| {
+                editor.focus(window, cx);
+                editor.set_selected_range(at..at, cx);
+            });
+        });
+        self.cx.run_until_parked();
+    }
+}
+
+/// What the engine gets for the first track, with this beat.
+fn engine_steps(beat: &str) -> String {
+    let song = Song::read(&SOURCE.replace(BEAT, beat)).unwrap();
+    let steps = &song.to_json()["track"][0]["steps"];
+    steps.as_str().unwrap().to_owned()
+}
+
+const HERE: &str = "unsaved \u{b7} plays this";
+const SAVED: &str = "unsaved \u{b7} plays the file";
+const OLDER: &str = "unsaved \u{b7} plays an older text";
+
+#[gpui::test]
+fn a_gesture_is_heard_and_not_saved(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    let mut ear = Ear::on(&mut hands);
+    hands.show("hat");
+    assert_eq!(hands.standing(), "");
+    hands.click(1, 0);
+    assert_eq!(ear.loads(), [engine_steps("X x x*3 .  . o . .")]);
+    // Until its bar, the old one plays.
+    assert_eq!(hands.standing(), SAVED);
+    ear.bar(&mut hands);
+    assert_eq!(hands.standing(), HERE);
+    assert_eq!(hands.on_disk(), SOURCE);
+
+    // The whole beat cleared, in one stroke: it goes when the button is up.
+    let (first, last) = (hands.at(0, 0), hands.at(7, 0));
+    let (left, keys) = (MouseButton::Left, Modifiers::default());
+    hands.click(0, 0);
+    assert_eq!(ear.loads(), [engine_steps(". x x*3 .  . o . .")]);
+    hands.press("ctrl-z");
+    ear.loads();
+    hands.cx.simulate_mouse_down(first, left, keys);
+    hands.cx.simulate_mouse_move(last, left, keys);
+    hands.cx.run_until_parked();
+    assert!(hands.text().contains("\". . . .  . . . .\")"));
+    assert!(ear.loads().is_empty(), "half a gesture");
+    hands.cx.simulate_mouse_up(last, left, keys);
+    hands.cx.run_until_parked();
+    assert_eq!(ear.loads(), [engine_steps(". . . .  . . . .")]);
+
+    hands.press("ctrl-s");
+    assert_eq!(ear.loads().len(), 1);
+    ear.bar(&mut hands);
+    assert_eq!(hands.standing(), "");
+    assert!(hands.on_disk().contains("\". . . .  . . . .\")"));
+}
+
+#[gpui::test]
+fn the_roll_is_heard_by_itself_too(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    let mut ear = Ear::on(&mut hands);
+    hands.show("bass");
+    let plain = Modifiers::default();
+    // Dragged, added, a chord, deleted with the button and with the key.
+    hands.stroke(&[(3, 48), (2, 50)], MouseButton::Left, plain);
+    assert_eq!(ear.loads().len(), 1);
+    hands.click(6, 48);
+    assert_eq!(ear.loads().len(), 1);
+    hands.click(0, 49);
+    assert_eq!(ear.loads().len(), 1);
+    hands.stroke(&[(0, 49)], MouseButton::Right, plain);
+    assert_eq!(ear.loads().len(), 1);
+    hands.click(0, 45);
+    assert!(ear.loads().is_empty(), "nothing changed");
+    hands.press("delete");
+    assert_eq!(ear.loads().len(), 1);
+    // Refused, nothing goes.
+    hands.show("lead");
+    hands.click(0, 49);
+    assert!(ear.loads().is_empty());
+}
+
+#[gpui::test]
+fn why_a_drag_stopped_stays_when_it_is_sent(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    let mut ear = Ear::on(&mut hands);
+    hands.show("bass");
+    // With no rest at the end, what comes after has nowhere to go.
+    hands.click(6, 48);
+    hands.click(7, 48);
+    ear.loads();
+    let over = [(3, 48), (3, 50), (5, 48)];
+    hands.stroke(&over, MouseButton::Left, Modifiers::alt());
+    let loads = ear.loads();
+    let said = hands.says();
+    assert_eq!(loads.len(), 1);
+    assert!(said.starts_with("what comes after can't move"), "{said}");
+    // Until something else is done.
+    hands.show("bass");
+    hands.types(" ");
+    assert_eq!(hands.says(), "");
+}
+
+#[gpui::test]
+fn typing_waits_for_ctrl_enter(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    let mut ear = Ear::on(&mut hands);
+    // After the first X, a step in place of the rest: valid at the end.
+    let at = SOURCE.find(BEAT).unwrap() + 2;
+    hands.cursor(at + 1);
+    hands.press("backspace");
+    hands.types("x");
+    assert!(ear.loads().is_empty());
+    assert_eq!(hands.standing(), SAVED);
+    let lines = hands.text().lines().count();
+    hands.press("ctrl-enter");
+    assert_eq!(ear.loads(), [engine_steps("X x x*3 .  . o . .")]);
+    assert_eq!(hands.text().lines().count(), lines, "no new line");
+    ear.bar(&mut hands);
+    assert_eq!(hands.standing(), HERE);
+    assert_eq!(hands.on_disk(), SOURCE);
+    // More typing, over what plays and isn't saved.
+    hands.types(" ");
+    assert_eq!(hands.standing(), OLDER);
+    assert!(ear.loads().is_empty());
+    // From the notes, the key does the same.
+    hands.press("ctrl-shift-r ctrl-enter");
+    assert_eq!(ear.loads().len(), 1);
+}
+
+#[gpui::test]
+fn a_mistake_keeps_the_music(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    let mut ear = Ear::on(&mut hands);
+    let at = SOURCE.find(BEAT).unwrap();
+    hands.cursor(at);
+    hands.types("q");
+    assert_eq!(hands.says(), "", "half a word is no mistake");
+    // With the key, with a gesture somewhere else, and with a save.
+    hands.press("ctrl-enter");
+    let said = hands.says();
+    assert!(said.contains("line 3, column 15"), "{said}");
+    hands.show("bass");
+    hands.click(6, 48);
+    assert!(hands.text().contains("@30 c3 ."));
+    assert!(hands.says().contains("line 3, column 15"));
+    hands.press("ctrl-s");
+    assert!(hands.says().contains("line 3, column 15"));
+    assert!(ear.loads().is_empty());
+    assert_eq!(hands.standing(), "saved \u{b7} plays an older text");
+    let marked = hands
+        .studio
+        .read_with(hands.cx, |this, _| this.trouble.as_ref().unwrap().1);
+    assert_eq!(marked, Some(at));
+    assert!(
+        hands
+            .studio
+            .read_with(hands.cx, |this, _| this.session.is_playing())
+    );
+    // Right again, it goes when it is asked for.
+    hands.cursor(at + 1);
+    hands.press("backspace");
+    assert_eq!(hands.says(), "");
+    assert!(ear.loads().is_empty());
+    hands.press("ctrl-enter");
+    assert_eq!(ear.loads().len(), 1);
+}
+
+/// A sample that isn't there, say: only the engine finds out.
+#[gpui::test]
+fn what_the_engine_refuses_does_not_play(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    let mut ear = Ear::on(&mut hands);
+    let old = ear.last.clone().unwrap().0;
+    hands.show("hat");
+    hands.click(1, 0);
+    assert_eq!(ear.loads().len(), 1);
+    hands.hear(Said::Error("no such sample".into()));
+    let (id, bar, step) = (old, 2, 1);
+    hands.hear(Said::Step { id, bar, step });
+    assert_eq!(hands.says(), "the engine: no such sample");
+    assert_eq!(hands.standing(), SAVED);
+}
+
+#[gpui::test]
+fn undo_redo_and_versions_are_heard(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    let mut ear = Ear::on(&mut hands);
+    let clicked = engine_steps("X x x*3 .  . o . .");
+    let first = engine_steps(BEAT);
+    hands.show("hat");
+    hands.click(1, 0);
+    assert_eq!(ear.loads(), [clicked.as_str()]);
+    hands.press("ctrl-z");
+    assert_eq!(ear.loads(), [first.as_str()]);
+    ear.bar(&mut hands);
+    assert_eq!(hands.standing(), "");
+    hands.press("ctrl-shift-z");
+    assert_eq!(ear.loads(), [clicked.as_str()]);
+    hands.press("ctrl-z ctrl-z");
+    assert_eq!(ear.loads(), [first.as_str()], "there was one to undo");
+
+    // From the code, what was typed is undone the same way.
+    hands.press("ctrl-shift-z ctrl-s ctrl-shift-h");
+    ear.loads();
+    hands.cursor(0);
+    hands.types("; a");
+    assert!(ear.loads().is_empty());
+    hands.press("ctrl-z");
+    assert_eq!(ear.loads(), [clicked.as_str()]);
+
+    // The second row is what the file had at first.
+    let row = hands.cx.debug_bounds("version 1").unwrap().center();
+    hands.cx.simulate_click(row, Modifiers::default());
+    hands.cx.run_until_parked();
+    assert_eq!(hands.text(), SOURCE);
+    assert_eq!(ear.loads(), [first.as_str()]);
+    assert_ne!(hands.on_disk(), SOURCE);
+    hands.press("ctrl-z");
+    assert_eq!(ear.loads(), [clicked.as_str()]);
+}
+
+#[gpui::test]
+fn what_came_back_waits_to_be_asked_for(cx: &mut TestAppContext) {
+    let clicked = engine_steps("X x x*3 .  . o . .");
+    let mut hands = Hands::on(cx);
+    let song = hands.song();
+    hands.show("hat");
+    hands.click(1, 0);
+    hands.close();
+
+    // The file plays, and no gesture nor undo sends what came back.
+    let mut hands = Hands::open(&song, cx);
+    hands.press("ctrl-r");
+    let mut ear = Ear::on(&mut hands);
+    assert_eq!(ear.last.as_ref().unwrap().1, engine_steps(BEAT));
+    assert_eq!(hands.standing(), SAVED);
+    hands.show("hat");
+    hands.click(3, 0);
+    hands.press("ctrl-z");
+    assert!(ear.loads().is_empty());
+    hands.press("ctrl-enter");
+    assert_eq!(ear.loads(), [clicked.as_str()]);
+    // From here on they do.
+    hands.click(3, 0);
+    assert_eq!(ear.loads(), [engine_steps("X x x*3 x  . o . .")]);
+    hands.press("ctrl-z");
+    hands.close();
+
+    // A save sends it too.
+    let mut hands = Hands::open(&song, cx);
+    let mut ear = Ear::on(&mut hands);
+    hands.press("ctrl-s");
+    assert_eq!(ear.loads(), [clicked.as_str()]);
+    hands.show("hat");
+    hands.press("ctrl-r");
+    hands.click(3, 0);
+    assert_eq!(ear.loads().len(), 1);
+    hands.close();
+
+    // With all of it undone, nothing of it is left to wait for.
+    let mut hands = Hands::open(&song, cx);
+    hands.press("ctrl-r");
+    let mut ear = Ear::on(&mut hands);
+    hands.show("hat");
+    hands.press("ctrl-z");
+    assert!(!hands.unsaved());
+    ear.loads();
+    hands.click(3, 0);
+    assert_eq!(ear.loads().len(), 1);
+}
+
+/// A version is heard, and leaving it for what came back isn't.
+#[gpui::test]
+fn what_came_back_waits_after_a_version_too(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    let song = hands.song();
+    hands.show("hat");
+    hands.click(1, 0);
+    hands.press("ctrl-s");
+    hands.click(3, 0);
+    let lost = hands.text();
+    hands.close();
+
+    let mut hands = Hands::open(&song, cx);
+    let mut ear = Ear::on(&mut hands);
+    hands.press("ctrl-shift-h");
+    let row = hands.cx.debug_bounds("version 1").unwrap().center();
+    hands.cx.simulate_click(row, Modifiers::default());
+    hands.cx.run_until_parked();
+    assert_eq!(hands.text(), SOURCE);
+    assert_eq!(ear.loads(), [engine_steps(BEAT)]);
+    hands.show("hat");
+    hands.press("ctrl-z");
+    assert_eq!(hands.text(), lost);
+    assert!(ear.loads().is_empty());
+    // And undone to the file, and done again.
+    hands.press("ctrl-z");
+    assert_eq!(ear.loads().len(), 1);
+    hands.press("ctrl-shift-z");
+    assert_eq!(hands.text(), lost);
+    assert!(ear.loads().is_empty());
+    hands.press("ctrl-enter");
+    assert_eq!(ear.loads().len(), 1);
+}
+
+/// What was changed while it was stopped is what plays.
+#[gpui::test]
+fn play_starts_with_the_last_gesture(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    hands.show("hat");
+    hands.click(1, 0);
+    assert_eq!(hands.standing(), HERE);
+    let ear = Ear::on(&mut hands);
+    assert_eq!(ear.last.unwrap().1, engine_steps("X x x*3 .  . o . ."));
+    assert_eq!(hands.on_disk(), SOURCE);
+}
+
 const KILLED: &str = "AIRSTEEL_STUDIO_KILLED_SONG";
 
 /// Not a test, but what the next one kills: it saves, types, and stays.
@@ -618,7 +1006,7 @@ fn killed_and_opened_again(cx: &mut TestAppContext) {
     let mut hands = Hands::open(&song, cx);
     assert!(hands.text().contains("lost?"));
     assert!(hands.unsaved());
-    assert_eq!(hands.says(), "not saved the last time: ctrl-s saves it");
+    assert_eq!(hands.says(), CAME_BACK);
     hands.press("ctrl-z");
     assert_eq!(hands.text(), saved);
     hands.press("ctrl-z");

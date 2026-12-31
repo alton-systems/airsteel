@@ -81,8 +81,11 @@ The survey's risk, tried first with 1000 versions of `examples/tamborzao.airs`:
   from outside. The studio hears of `ctrl-z` before it does, and the log answers.
 - **One action** is a gesture, or what is typed in one go: up to a pause of two
   seconds, as in ae, a new line, or the cursor going elsewhere.
-- **What plays is the file.** After a crash the text is what wasn't saved, and
-  the engine is still given what was.
+- **After a crash, what plays is the file.** The text is what wasn't saved, and
+  the engine is still given what was, until `ctrl-enter` or a save.
+- **An undo, a redo and a version are heard by themselves**, from the next bar,
+  as a gesture is. Before 2026-12-30 only a save was heard: a beat that was
+  cleared went on playing, and hearing and saving are two things.
 - **A save over a file that something else changed** keeps what it had: a
   version from outside, and one undo gives it.
 - **The cursor isn't in the log**, so undo leaves it at the change, and not where
