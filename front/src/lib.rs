@@ -11,6 +11,7 @@
 mod error;
 mod eval;
 mod pattern;
+mod section;
 mod song;
 
 pub use error::Error;
@@ -18,4 +19,5 @@ pub use pattern::{
     Function, Kind, Origin, Pattern, Through, Word, move_note, name_of, with_length, with_pitch,
     without_pitch,
 };
+pub use section::{Arrangement, Place, Section};
 pub use song::{Field, Song, Track, Value};

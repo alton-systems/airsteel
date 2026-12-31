@@ -13,6 +13,8 @@ pub enum Function {
     Bars,
     Times,
     Transpose,
+    /// Not of a pattern: the outermost, for what plays in a song.
+    Section,
 }
 
 /// A pattern as it was asked for, before anyone knows if it is a drum's.
@@ -87,7 +89,8 @@ pub struct Through {
     /// Which use of the function, from 1, in the order they ran.
     pub nth_use: u32,
     /// From 1: which copy `times` made, or which of its patterns `bars` was
-    /// at. For `transpose`, 1.
+    /// at. For `transpose`, 1. For a section, `nth_use` is its place in the
+    /// song, and this is which time the pattern plays in it.
     pub copy: u32,
 }
 
@@ -189,6 +192,54 @@ impl Pattern {
             steps: expansion.step,
             words: expansion.words,
         })
+    }
+
+    /// One with nothing yet, to add to.
+    pub(crate) fn empty(kind: Kind) -> Self {
+        Self {
+            kind,
+            steps: 0,
+            words: Vec::new(),
+        }
+    }
+
+    /// Plays `other` after what there is, in the section that `through` says.
+    pub(crate) fn add(&mut self, other: &Self, through: Through) {
+        for word in &other.words {
+            let mut word = word.clone();
+            word.step += self.steps;
+            word.origin.through.insert(0, through);
+            self.words.push(word);
+        }
+        self.steps += other.steps;
+    }
+
+    /// A bar of rest, which is written nowhere.
+    pub(crate) fn rest(kind: Kind, steps: u32) -> Self {
+        let (words, rest) = match kind {
+            Kind::Steps => (steps, ".".to_owned()),
+            Kind::Notes => (1, with_length(".", steps)),
+        };
+        let length = steps / words;
+        let string: Arc<str> = Arc::from(rest.as_str());
+        let word = |n| Word {
+            step: n * length,
+            length,
+            origin: Origin {
+                string: string.clone(),
+                within: 0..rest.len(),
+                at: None,
+                through: Vec::new(),
+            },
+            shift: 0,
+            pitches: Vec::new(),
+            rest: rest.clone(),
+        };
+        Self {
+            kind,
+            steps,
+            words: (0..words).map(word).collect(),
+        }
     }
 
     /// The word playing at a step counted from the start of play: the

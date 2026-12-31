@@ -265,7 +265,8 @@ error, not ignored.
   new score decides what starts. A note still sounding keeps its place
   among the new ones, but no longer slides or ducks.
 - Bars are counted from the start of play, and a swap doesn't restart
-  them: a pattern of two bars stays in its place through it.
+  them: a pattern of two bars stays in its place through it. Only a score with
+  [sections](#sections) goes elsewhere: to the same place in its section.
 - 64 notes sound at once, at most. One more takes the place of the
   oldest, starting with those already released.
 - The sum of all tracks is cut at full scale. If it distorts, lower the
@@ -280,11 +281,13 @@ a score. `airsteel` runs it and hands the engine the plain result:
 ```sh
 cargo run --release -p airsteel -- play examples/tamborzao.airs
 cargo run --release -p airsteel -- expand examples/tamborzao.airs
+cargo run --release -p airsteel -- render examples/song.airs -o song.wav
 ```
 
 `play` reloads the file at the next bar when it changes, as with TOML, and a
 mistake leaves the old music playing. `expand` prints the plain score: every
-function done, and nothing left to compute.
+function done, and nothing left to compute. `render` writes a file: all of a
+song that has [sections](#sections), or as many bars as `--bars` says.
 
 ```scheme
 (tempo 130)
@@ -356,7 +359,74 @@ where it was made, and so is a track returned twice, which would play doubled.
 To make many, use `map`, which returns them, and not `for-each`, which doesn't.
 A pattern that nothing uses yet is fine.
 
-**The rest of Ashilla** is there too: `define`, `let`, `lambda`, `map`
+### Sections
+
+A song is made of sections, in the order that `song` gives:
+
+```scheme
+(tempo 130)
+(steps-per-bar 16)
+
+(track "kick" (instrument "kick"))
+(track "bass" (instrument "synth") (mono #t) (gain 0.4))
+(track "hat" (instrument "hat") (gain 0.2) (steps "x . x . x . x . x . x . x . x ."))
+
+(define beat "X . . . . . X . . . X . . . . .")
+
+(define verse
+  (section "verse" 4
+    (play "kick" beat)))
+
+(define chorus
+  (section "chorus" 2
+    (play "kick" (bars beat "X . . . X . . . X . . . X X X X"))
+    (play "bass" "a1:6 a1:4 c2:6")))
+
+(song verse chorus verse chorus)
+```
+
+| Function | What it gives |
+|---|---|
+| `(section "name" bars (play ...) ...)` | so many bars, and what plays in them |
+| `(play "track" p)` | the pattern `p`, on the track of that name. It repeats to fill the section |
+| `(song a b ...)` | the sections, one after the other. A score has one |
+
+- **A track plays under the whole song or in sections, never both.** With `steps`
+  or `notes` in the track, as the hat above, it is under all of it. Without, it
+  plays where a section says, and rests in the others. So what a section shows is
+  all that its tracks do, and a drop is a section without some of them.
+- **A pattern fits its section a whole number of times**, or it is an error:
+  three bars in a section of eight are never cut. One under the whole song fits
+  the song the same way.
+- **To play a section again, use it again.** Another version is another section,
+  with another name.
+- A section may wait, under a name, for a song to use it. One that is lost, or a
+  `play` that is in none, is an error where it was made.
+- A long note goes on into the next section. A slide (`~`) needs a note right
+  after it, also there.
+- A song has at most 512 bars, and all its patterns together at most 262144 steps
+  and notes, counting the rests and each time that they play.
+
+At its end the song starts again, and `render` stops there.
+
+**When the file changes while it plays, the music stays in the section that you
+hear**, at the bar that comes next: a longer intro doesn't move you out of the
+chorus. If it plays many times in the song, it is the same one of them, or the
+last if there are fewer. If the section is now too short, or gone, what came
+after it is next.
+
+A mistake in a pattern names the section, and counts the bars in it:
+
+```text
+song.airs: line 8, column 25, section "chorus", track "kick", bar 2: pattern 2 of `bars`: 15 steps, not 16: "X . . . X . . . X . . . X X X"
+```
+
+`expand` prints each section once, with its patterns plain. TOML and JSON have no
+sections: the engine gets one long pattern for each track.
+
+### The rest of Ashilla
+
+It is there too: `define`, `let`, `lambda`, `map`
 ([the language](https://github.com/alton-systems/ashilla/blob/main/docs/language.md)).
 `try` doesn't catch a wrong value given to `bars`, `times`, `transpose` or
 `track`: it is found when the file is read, after the `try` is over. A score can read no file and reach

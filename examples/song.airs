@@ -1,0 +1,116 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; A whole song in sections: intro, verse, chorus, drop, chorus. The drums are
+; those of tamborzao.airs, and the bass line is its own, in the same key, A
+; minor.
+(tempo 130)
+(steps-per-bar 16)
+
+; ---- the sounds ----
+
+(track "kick"
+  (instrument "kick")
+  (drive 2)
+  (gain 0.53))
+
+(track "toms"
+  (instrument "synth")
+  (wave "sine")
+  (mono #t)
+  (pitch-drop 7)
+  (pitch-time 0.09)
+  (decay 0.22)
+  (sustain 0)
+  (gain 0.33))
+
+(track "congas"
+  (instrument "synth")
+  (wave "sine")
+  (pitch-drop 5)
+  (pitch-time 0.02)
+  (decay 0.09)
+  (sustain 0)
+  (gain 0.29)
+  (pan -0.25))
+
+(track "snare"
+  (instrument "snare")
+  (gain 0.43))
+
+(track "hat"
+  (instrument "hat")
+  (swing 54)
+  (gain 0.39)
+  (pan 0.3))
+
+(track "808"
+  (instrument "synth")
+  (wave "sine")
+  (mono #t)
+  (glide 0.09)
+  (pitch-drop 19)
+  (pitch-time 0.05)
+  (decay 0.7)
+  (sustain 0.35)
+  (release 0.05)
+  (drive 9)
+  (duck "kick")
+  (duck-amount 0.75)
+  (duck-release 0.14)
+  (gain 0.31))
+
+; ---- the patterns ----
+
+(define kick   "X . . . . . X . . . X . . . . .")
+(define toms   "d3:4@80 d3:4@80 d3:4@105 a2:4@127")
+(define congas ".:3 a4 .:2 a4 .:5 c4:2 c4:2")
+(define hat    (times 4 "x o X o"))
+(define snare  (bars ". . . x . . X . . o . . X . . ."
+                     ". . . x . . X . . o . . X . o x"))
+(define build  ". . . x . . x . x . x . x x X*2 X*2")
+
+(define walk
+  (bars "a1:3@115 .:3 a1:2@90 d2:4@110 c2:4@100"
+        "a1:3@115 .:3 a1:2@90 g1:4@110 a1:4@100"
+        "d2:3@115 .:3 d2:2@90 f2:4@110 e2:4@100"
+        "e1:3@115 .:3 e1:2@90 g1:4@110~ a1:4@100"))
+
+(define push
+  (bars "a1:2@120 a1:2@90 .:2 a1:4@120 c2:2@110 d2:4@120"
+        "d2:2@120 d2:2@90 .:2 d2:4@120 c2:2@110 a1:4@120"
+        "f1:2@120 f1:2@90 .:2 f1:4@120 g1:2@110 a1:4@120"
+        "e1:2@120 e1:2@90 .:2 e1:4@120 g1:2@110~ a1:4@120"))
+
+; ---- the song ----
+
+(define intro
+  (section "intro" 4
+    (play "congas" congas)
+    (play "hat" hat)
+    (play "808" "a1:16@90")))
+
+(define verse
+  (section "verse" 8
+    (play "kick" kick)
+    (play "snare" snare)
+    (play "hat" hat)
+    (play "808" walk)))
+
+(define chorus
+  (section "chorus" 8
+    (play "kick" kick)
+    (play "toms" toms)
+    (play "congas" congas)
+    (play "snare" (bars (times 3 snare) ". . . x . . X . . o . . X . . ." build))
+    (play "hat" hat)
+    (play "808" push)))
+
+; No hat, and one note low down.
+(define drop
+  (section "drop" 8
+    (play "kick" kick)
+    (play "toms" toms)
+    (play "congas" congas)
+    (play "snare" snare)
+    (play "808" "a1:6@127 a1:6@110 g1:4@120")))
+
+(song intro verse chorus drop chorus)

@@ -10,10 +10,12 @@ pub struct Error {
     /// file: a word, a string or a number.
     pub column: Option<usize>,
     /// How the form begins, for one that isn't a track.
-    pub form: Option<String>,
+    pub form: Option<Box<str>>,
+    /// The section's name, for what a track plays in one.
+    pub section: Option<Box<str>>,
     /// The track's name.
     pub track: Option<String>,
-    /// The bar of the track's pattern, from 1.
+    /// The bar of the track's pattern, from 1, or of the section.
     pub bar: Option<u32>,
     pub message: String,
 }
@@ -65,13 +67,15 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let line = self.line.map(|line| format!("line {line}"));
         let column = self.column.map(|column| format!("column {column}"));
+        let section = self.section.as_ref();
+        let section = section.map(|name| format!("section {name:?}"));
         let track = self.track.as_ref().map(|name| format!("track {name:?}"));
-        let form = match track {
-            None => self.form.as_ref().map(|form| format!("in {form}")),
-            Some(_) => None,
+        let form = match (&section, &track) {
+            (None, None) => self.form.as_ref().map(|form| format!("in {form}")),
+            _ => None,
         };
         let bar = self.bar.map(|bar| format!("bar {bar}"));
-        let place: Vec<String> = [line, column, track, form, bar]
+        let place: Vec<String> = [line, column, section, track, form, bar]
             .into_iter()
             .flatten()
             .collect();

@@ -5,6 +5,7 @@ use std::fmt::{self, Write};
 use std::ops::Range;
 use std::path::Path;
 
+use airsteel_engine::play::Playable;
 use airsteel_engine::score::{MAX_STEPS_PER_BAR, Score};
 use ashilla::Data;
 use serde_json::{Map, json};
@@ -12,12 +13,15 @@ use serde_json::{Map, json};
 use crate::error::{Error, Wrong};
 use crate::eval::{Evaluated, Form, Found, RawField, evaluate, shown};
 use crate::pattern::{Arg, Kind, Made, Pattern, Word};
+use crate::section::{Arrangement, Section, Words, check_all_play};
 
 #[derive(Debug)]
 pub struct Song {
     /// `tempo` and the others that aren't a track's, in order.
     pub settings: Vec<Field>,
     pub tracks: Vec<Track>,
+    /// Which section plays when, if the score has a `song`.
+    pub arrangement: Option<Arrangement>,
     steps_per_bar: u32,
     /// What the engine makes of it.
     score: Score,
@@ -27,7 +31,10 @@ pub struct Song {
 pub struct Track {
     pub name: String,
     pub fields: Vec<Field>,
-    form: Form,
+    /// What it plays is in the sections, and the pattern among its fields is
+    /// all of the song.
+    pub in_sections: bool,
+    pub(crate) form: Form,
 }
 
 #[derive(Debug)]
@@ -50,6 +57,8 @@ impl Song {
         let Evaluated {
             settings,
             tracks,
+            sections,
+            song,
             made,
         } = evaluate(source)?;
         let mut taken: Vec<Field> = Vec::new();
@@ -65,11 +74,12 @@ impl Song {
             message: "the score needs (steps-per-bar 16), or another number".into(),
             ..Error::default()
         })?;
-        let tracks: Vec<Track> =
+        let mut words = Words::default();
+        let mut tracks: Vec<Track> =
             tracks
                 .into_iter()
                 .map(|raw| {
-                    let mut fields = Vec::new();
+                    let mut fields: Vec<Field> = Vec::new();
                     for field in raw.fields {
                         let field = Field::new(field, &fields, &made, steps_per_bar, source)
                             .map_err(|e| Error {
@@ -77,20 +87,46 @@ impl Song {
                                 bar: e.bar,
                                 ..raw.form.error(e.message).at(source, e.at)
                             })?;
+                        if let Value::Pattern(pattern) = &field.value {
+                            words
+                                .add(pattern.words.len())
+                                .map_err(|e| raw.form.error(e))?;
+                        }
                         fields.push(field);
                     }
                     Ok(Track {
                         name: raw.name,
                         fields,
+                        in_sections: false,
                         form: raw.form,
                     })
                 })
                 .collect::<Result<_, Error>>()?;
-        let score = Score::from_json(json(&taken, &tracks))
-            .map_err(|message| from_engine(&message, source, &tracks, steps_per_bar))?;
+        let sections = Section::read_all(sections, &tracks, &made, steps_per_bar, source)?;
+        check_all_play(&sections, &tracks, song.is_some())?;
+        let arrangement = match song {
+            Some((order, site)) => Some(Arrangement::new(
+                sections,
+                order,
+                &site,
+                &mut tracks,
+                words,
+                steps_per_bar,
+                source,
+            )?),
+            None => None,
+        };
+        let score = Score::from_json(json(&taken, &tracks)).map_err(|message| {
+            let error = from_engine(&message, source, &tracks, steps_per_bar);
+            match &arrangement {
+                Some(arrangement) => arrangement.place_error(error, &tracks),
+                None => error,
+            }
+        })?;
         Ok(Self {
             settings: taken,
             tracks,
+            arrangement,
             steps_per_bar,
             score,
         })
@@ -105,10 +141,6 @@ impl Song {
         &self.score
     }
 
-    pub fn into_score(self) -> Score {
-        self.score
-    }
-
     pub fn steps_per_bar(&self) -> u32 {
         self.steps_per_bar
     }
@@ -116,6 +148,18 @@ impl Song {
     /// The `score` of the protocol's `load`.
     pub fn to_json(&self) -> serde_json::Value {
         json(&self.settings, &self.tracks)
+    }
+}
+
+impl Playable for Song {
+    fn score(&self) -> &Score {
+        &self.score
+    }
+
+    /// In the same section, at the bar after the one that plays.
+    fn go_on(&self, old: &Self, bar: u64) -> Option<u64> {
+        let (old, new) = (old.arrangement.as_ref()?, self.arrangement.as_ref()?);
+        new.go_on(old, bar)
     }
 }
 
@@ -203,6 +247,16 @@ impl Track {
     /// The bytes in the file of the form that made it.
     pub fn at(&self) -> Range<usize> {
         self.form.at.clone()
+    }
+
+    /// How its instrument is written. One that isn't known is the engine's to
+    /// tell.
+    pub(crate) fn kind(&self) -> Kind {
+        let instrument = self.fields.iter().find(|field| field.name == "instrument");
+        match instrument.map(|field| &field.value) {
+            Some(Value::Plain(Data::Str(name))) if name == "synth" => Kind::Notes,
+            _ => Kind::Steps,
+        }
     }
 
     /// Its `steps` or `notes`.
@@ -327,12 +381,18 @@ impl fmt::Display for Song {
         for track in &self.tracks {
             write!(f, "\n(track {}", Data::str(&track.name))?;
             for Field { name, value } in &track.fields {
+                if track.in_sections && matches!(value, Value::Pattern(_)) {
+                    continue;
+                }
                 // Where the string starts, so that its bars line up.
                 let column = name.len() + 5;
                 let value = printed(value, self.steps_per_bar, column);
                 write!(f, "\n  ({name} {value})")?;
             }
             writeln!(f, ")")?;
+        }
+        if let Some(arrangement) = &self.arrangement {
+            arrangement.print(f, &self.tracks, self.steps_per_bar)?;
         }
         Ok(())
     }
@@ -342,11 +402,13 @@ fn printed(value: &Value, steps_per_bar: u32, column: usize) -> String {
     match value {
         Value::Plain(Data::Ratio(r)) => decimal(r.numerator(), r.denominator()),
         Value::Plain(data) => data.to_string(),
-        Value::Pattern(pattern) => {
-            let next = format!("\n{}", " ".repeat(column));
-            format!("\"{}\"", pattern.lines(steps_per_bar).join(&next))
-        }
+        Value::Pattern(pattern) => print_pattern(pattern, steps_per_bar, column),
     }
+}
+
+pub fn print_pattern(pattern: &Pattern, steps_per_bar: u32, column: usize) -> String {
+    let next = format!("\n{}", " ".repeat(column));
+    format!("\"{}\"", pattern.lines(steps_per_bar).join(&next))
 }
 
 /// `0.53` for 53/100. One that never ends, such as 1/3, stays a fraction.
