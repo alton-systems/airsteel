@@ -795,8 +795,9 @@ fn a_mistake_keeps_the_music(cx: &mut TestAppContext) {
     let said = hands.says();
     assert!(said.contains("line 3, column 15"), "{said}");
     hands.show("bass");
+    let text = hands.text();
     hands.click(6, 48);
-    assert!(hands.text().contains("@30 c3 ."));
+    assert_eq!(hands.text(), text);
     assert!(hands.says().contains("line 3, column 15"));
     hands.press("ctrl-s");
     assert!(hands.says().contains("line 3, column 15"));
@@ -1504,4 +1505,179 @@ fn what_is_typed_after_a_shortcut_is_typed(cx: &mut TestAppContext) {
     hands.cursor(0);
     hands.cx.simulate_keystrokes("m");
     assert_eq!(hands.text(), format!("m;s{SOURCE}"));
+}
+
+// ---- the notes are those of the text ----
+
+const TAMBORZAO: &str = include_str!("../../../examples/tamborzao.airs");
+const CONGAS: &str = ".:3 a4 .:2 a4 .:5 c4:2 c4:2";
+
+impl Hands<'_> {
+    /// Another song, on a track of it, with one of its strings taken out and
+    /// the cursor there.
+    fn without<'a>(source: &str, string: &str, cx: &'a mut TestAppContext) -> Hands<'a> {
+        let song = folder().join("a.airs");
+        std::fs::write(&song, source).unwrap();
+        let mut hands = Hands::open(&song, cx);
+        hands.press("ctrl-r");
+        let at = source.find(string).unwrap();
+        hands.studio.update_in(hands.cx, |this, window, cx| {
+            this.editor.update(cx, |editor, cx| {
+                editor.focus(window, cx);
+                editor.set_selected_range(at..at + string.len(), cx);
+            });
+        });
+        hands.cx.run_until_parked();
+        hands
+    }
+
+    /// The words of the track on the screen.
+    fn shown(&mut self) -> String {
+        self.studio.read_with(self.cx, |this, _| {
+            let pattern = this
+                .session
+                .now()
+                .unwrap()
+                .pattern(this.notes.track.unwrap());
+            pattern.unwrap().for_engine()
+        })
+    }
+
+    /// The lowest and the highest pitch in view.
+    fn in_view(&mut self) -> (u8, u8) {
+        self.studio.update_in(self.cx, |this, window, _| {
+            let view = view(this.notes_bounds(window));
+            let (_, _, layout) = this.laid_out(view).unwrap();
+            let y = this.scrolled(&layout).1;
+            let at = |y: f32| layout.empty(LABELS + 1.0, y).unwrap().1;
+            (at(y + view.1 - 1.0), at(y))
+        })
+    }
+}
+
+/// What Gabriel did: typed, not sent, and then the piano roll.
+#[gpui::test]
+fn the_roll_is_of_what_was_typed_and_not_sent(cx: &mut TestAppContext) {
+    let mut hands = Hands::without(TAMBORZAO, CONGAS, cx);
+    let mut ear = Ear::on(&mut hands);
+    hands.types(".:2 f4 .:13");
+    assert_eq!(hands.shown(), ".:2 65 .:13");
+    assert!(ear.of("load").is_empty(), "it is only shown");
+    hands.click(8, 67);
+    assert!(hands.text().contains("(notes \".:2 f4 .:5 g4 .:7\")"));
+    assert_eq!(hands.says(), "");
+    let loads = ear.of("load");
+    assert_eq!(loads.len(), 1);
+    assert_eq!(loads[0]["score"]["track"][2]["notes"], ".:2 65 .:5 67 .:7");
+}
+
+/// Quicker than it is read.
+#[gpui::test]
+fn a_click_right_after_a_key(cx: &mut TestAppContext) {
+    let mut hands = Hands::without(TAMBORZAO, CONGAS, cx);
+    hands.types(".:2 f4 .:1");
+    let at = hands.at(8, 67);
+    hands.studio.update_in(hands.cx, |this, window, cx| {
+        this.editor
+            .update(cx, |editor, cx| editor.replace("3", window, cx));
+    });
+    let read = |this: &Studio, cx: &gpui::App| {
+        this.shown.as_deref() == Some(&*this.editor.read(cx).value())
+    };
+    assert!(!hands.studio.read_with(hands.cx, read));
+    hands.cx.simulate_click(at, Modifiers::default());
+    hands.cx.run_until_parked();
+    assert!(
+        hands.text().contains("(notes \".:2 f4 .:5 g4 .:7\")"),
+        "{}",
+        hands.text()
+    );
+}
+
+/// `alt-s` and the others left their letters in it once.
+#[gpui::test]
+fn a_mistake_is_told_with_its_place(cx: &mut TestAppContext) {
+    let mut hands = Hands::without(TAMBORZAO, CONGAS, cx);
+    hands.types(".:2 fsSM4 .:13");
+    let text = hands.text();
+    let at = text.find("fsSM4").unwrap();
+    let error = Song::read(&text).unwrap_err().to_string();
+    assert!(error.starts_with("line 39, column 15"), "{error}");
+    let place = hands.at(8, 67);
+    for button in [MouseButton::Left, MouseButton::Right] {
+        hands
+            .cx
+            .simulate_mouse_down(place, button, Modifiers::default());
+        hands
+            .cx
+            .simulate_mouse_up(place, button, Modifiers::default());
+        hands.cx.run_until_parked();
+        assert_eq!(hands.says(), error);
+    }
+    hands.press("delete");
+    let name = hands.middle("track name");
+    hands.wheel(name, 1.0);
+    assert_eq!(hands.says(), error);
+    assert_eq!(hands.text(), text);
+    // Mended, it goes by itself, and the notes are there.
+    hands.cursor(at + 4);
+    hands.press("backspace backspace backspace");
+    assert_eq!(hands.says(), "");
+    assert_eq!(hands.shown(), ".:2 65 .:13");
+}
+
+/// A track put before it a moment ago: the volume is still of the same one.
+#[gpui::test]
+fn the_wheel_right_after_a_track_was_put_before(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    hands.show("lead");
+    let name = hands.middle("track name");
+    let new = "(track \"new\" (instrument \"hat\") (steps \"x . . . . . . .\"))\n";
+    let hat = SOURCE.find("(track \"hat\"").unwrap();
+    hands.studio.update_in(hands.cx, |this, window, cx| {
+        this.editor.update(cx, |editor, cx| {
+            let cursor = editor.cursor() + new.len();
+            editor.replace_ranges([(hat..hat, new)], window, cx);
+            editor.set_selected_range(cursor..cursor, cx);
+        });
+    });
+    hands.wheel(name, 1.0);
+    let after = "\"synth\") (mono #t)";
+    let mut louder = SOURCE.replace(after, "\"synth\") (gain 0.52) (mono #t)");
+    louder.insert_str(hat, new);
+    assert_eq!(hands.text(), louder);
+}
+
+#[gpui::test]
+fn the_roll_opens_around_its_notes(cx: &mut TestAppContext) {
+    let sees = |hands: &mut Hands, pitch: u8| {
+        let (low, high) = hands.in_view();
+        assert!((low..=high).contains(&pitch), "{pitch} in {low}..{high}");
+        (low, high)
+    };
+    let source = SOURCE.replace("a2:4 .:4", ".:8");
+    let mut hands = Hands::without(&source, ".:8", cx);
+    // With nothing in it, c4 is in the middle.
+    let (low, high) = sees(&mut hands, 60);
+    assert!((60 - low).abs_diff(high - 60) <= 1, "{low}..{high}");
+    // Typed far from there, and with the cursor on the rest after it.
+    hands.types("a1 .:7");
+    sees(&mut hands, 33);
+    // The same with the notes closed in the meantime.
+    hands.press("ctrl-r");
+    let at = hands.text().find("a1 .:7").unwrap();
+    hands.cursor(at + 2);
+    hands.press("backspace backspace");
+    hands.types("c7");
+    hands.press("ctrl-r");
+    sees(&mut hands, 96);
+    // Too far from each other for the view: one of them, not what is between.
+    hands.press("ctrl-r");
+    hands.cursor(at + 6);
+    hands.press("backspace backspace backspace");
+    hands.types(".:6 c1");
+    hands.press("ctrl-r");
+    hands.show("lead");
+    let (low, high) = hands.in_view();
+    assert!(low <= 24 || high >= 96, "{low}..{high}");
 }

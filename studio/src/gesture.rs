@@ -16,7 +16,8 @@ use airsteel_engine::score::MAX_CHORD;
 use crate::score::{Read, is_rest};
 
 const COMPUTED: &str = "the score computed that: it isn't written anywhere";
-const CHANGED: &str = "the text has a mistake, or has just changed: mend it first";
+/// The text was read just before, so this is about how it is written.
+const OTHERWISE: &str = "that isn't written one word after another: change it in the code";
 
 /// Changes to a text, in order, none over another.
 pub type Edits = Vec<(Range<usize>, String)>;
@@ -118,7 +119,7 @@ impl Strip {
         index: usize,
         text: &str,
     ) -> Result<(Self, usize), &'static str> {
-        let pattern = read.pattern(track).ok_or(CHANGED)?;
+        let pattern = read.pattern(track).ok_or(OTHERWISE)?;
         let words = &pattern.words;
         let origin = &words[index].origin;
         let together = |word: &&Word| {
@@ -135,17 +136,17 @@ impl Strip {
             if word.origin.at.is_none() {
                 return Err(COMPUTED);
             }
-            let at = read.place(word).ok_or(CHANGED)?;
+            let at = read.place(word).ok_or(OTHERWISE)?;
             let written = &word.origin.string[word.origin.within.clone()];
             if text.get(at.clone()) != Some(written) {
-                return Err(CHANGED);
+                return Err(OTHERWISE);
             }
             if let (Some(last), Some(cell)) = (places.last(), cells.last_mut()) {
-                let gap = text.get(last.end..at.start).ok_or(CHANGED)?;
+                let gap = text.get(last.end..at.start).ok_or(OTHERWISE)?;
                 cell.breaks = gap.contains(['\n']) || gap.contains("\\n");
                 let gap = gap.replace("\\n", " ").replace("\\t", " ");
                 if gap.is_empty() || !gap.trim().is_empty() {
-                    return Err(CHANGED);
+                    return Err(OTHERWISE);
                 }
             }
             places.push(at);
@@ -672,8 +673,8 @@ impl Paint {
         text: &str,
         brush: Brush,
     ) -> Result<Self, &'static str> {
-        let pattern = read.pattern(track).ok_or(CHANGED)?;
-        let first = pattern.words.get(step).ok_or(CHANGED)?;
+        let pattern = read.pattern(track).ok_or(OTHERWISE)?;
+        let first = pattern.words.get(step).ok_or(OTHERWISE)?;
         if first.origin.at.is_none() {
             return Err(COMPUTED);
         }
@@ -686,7 +687,7 @@ impl Paint {
                 (text.get(at.clone()) == Some(written)).then(|| (at, written.to_owned()))
             })
             .collect();
-        let (at, written) = steps[step].as_ref().ok_or(CHANGED)?;
+        let (at, written) = steps[step].as_ref().ok_or(OTHERWISE)?;
         let with = match (brush, written.chars().next()) {
             (Brush::Next, Some('.' | 'o')) => "x",
             (Brush::Next, Some('x')) => "X",
@@ -1236,7 +1237,7 @@ mod tests {
             assert!(
                 Strip::new(&now, 0, 0, &text)
                     .unwrap_err()
-                    .contains("mistake")
+                    .contains("change it in the code")
             );
         }
         stale.edit(&Edit {
