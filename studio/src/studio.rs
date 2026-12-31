@@ -3,9 +3,10 @@
 
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
-use airsteel::{Error, Kind, Song};
+use airsteel::Kind;
 use airsteel_engine::play::folder_of;
 use airsteel_history::{Change, Found, History};
 use futures::StreamExt as _;
@@ -22,12 +23,13 @@ use gpui_component::input::{
     TextDecorationCollection, Undo,
 };
 
+use crate::blank::{Filled, Mistake, see, understand};
 use crate::engine::{Engine, Said};
 use crate::gesture::{Brush, Edits, Grip, Motion, Outcome, Paint, Strip, between};
 use crate::listen::Listen;
 use crate::notes::{LABELS, Layout};
 use crate::panel::{Look, Picture};
-use crate::score::{Edit, Read, is_rest, offset, word_at};
+use crate::score::{Edit, Read, is_rest, word_at};
 use crate::session::Session;
 use crate::syntax::{Class, classes};
 use crate::theme::{self, colour, faint};
@@ -120,6 +122,8 @@ pub struct Studio {
     reading: Reading,
     /// The text that the notes were read from, if it was the editor's then.
     shown: Option<String>,
+    /// That text with a bar of rest in its empty strings, if it has any.
+    filled: Option<Rc<Filled>>,
     engine: Option<Engine>,
     xruns: u64,
     /// What went wrong, and at which byte of the text.
@@ -204,6 +208,8 @@ impl Notes {
 /// Steps being painted, while the button is down.
 struct Painting {
     paint: Paint,
+    /// The bars of rest that weren't written when it began.
+    filled: Option<Rc<Filled>>,
     /// Where the pointer was, in the layout.
     from: (f32, f32),
     text: SharedString,
@@ -214,6 +220,8 @@ struct Painting {
 
 struct Drag {
     strip: Strip,
+    /// As in [`Painting`].
+    filled: Option<Rc<Filled>>,
     word: usize,
     pitch: usize,
     grip: Grip,
@@ -330,6 +338,7 @@ impl Studio {
             session,
             reading: Reading::default(),
             shown: None,
+            filled: None,
             engine: None,
             xruns: 0,
             trouble: None,
@@ -663,7 +672,13 @@ impl Studio {
         reading.last += 1;
         let job = reading.last;
         reading.jobs.push((job, Vec::new()));
-        let read = async move { (understand(&text), text) };
+        let read = async move {
+            let read = match sent {
+                true => understand(&text).map(|read| (read, None)),
+                false => see(&text),
+            };
+            (read, text)
+        };
         let read = cx.background_executor().spawn(read);
         cx.spawn(async move |this, cx| {
             let (read, text) = read.await;
@@ -674,25 +689,50 @@ impl Studio {
 
     /// Before a gesture: the notes are those of the text, even if it was typed
     /// a moment ago. With a mistake in it there is nothing to change: that is
-    /// told, and where it is.
-    fn catch_up(&mut self, cx: &mut Context<Self>) -> bool {
+    /// told, and where it is. But an empty string is mended by a note in it, if
+    /// the gesture is on the notes of its track.
+    fn catch_up(&mut self, on_notes: bool, cx: &mut Context<Self>) -> bool {
         let text = self.text(cx);
-        if self.shown.as_deref() == Some(&*text) {
+        if self.shown.as_deref() != Some(&*text) {
+            match see(&text) {
+                Ok((read, filled)) => {
+                    self.session.read(read);
+                    self.shown = Some(text.to_string());
+                    self.filled = filled.map(Rc::new);
+                    self.keep_listening(cx);
+                    self.point(cx);
+                }
+                Err(mistake) => {
+                    self.fail(mistake.0.to_string(), mistake.1, cx);
+                    return false;
+                }
+            }
+        }
+        let Some(filled) = self.filled.clone() else {
+            return true;
+        };
+        if on_notes && self.notes.track.is_some_and(|track| filled.is_in(track)) {
             return true;
         }
-        match understand(&text) {
-            Ok(read) => {
-                self.session.read(read);
-                self.shown = Some(text.to_string());
-                self.keep_listening(cx);
-                self.point(cx);
-                true
-            }
-            Err(mistake) => {
-                let (e, at) = *mistake;
-                self.fail(e.to_string(), at, cx);
-                false
-            }
+        let (error, at) = &*filled.mistake;
+        self.fail(error.to_string(), *at, cx);
+        false
+    }
+
+    /// What a gesture works on: the score on the screen and its text, with the
+    /// bars of rest that aren't written yet.
+    fn score(&self, cx: &Context<Self>) -> Option<(&Read, SharedString)> {
+        match &self.filled {
+            Some(filled) => Some((&filled.read, filled.text.clone().into())),
+            None => Some((self.session.now()?, self.text(cx))),
+        }
+    }
+
+    /// And what it then writes in the text that there is.
+    fn written(&self, outcome: Outcome) -> Outcome {
+        match &self.filled {
+            Some(filled) => filled.without(outcome),
+            None => outcome,
         }
     }
 
@@ -701,7 +741,7 @@ impl Studio {
         job: u64,
         sent: bool,
         text: String,
-        read: Result<Read, Mistake>,
+        read: Result<(Read, Option<Filled>), Mistake>,
         cx: &mut Context<Self>,
     ) {
         let reading = &mut self.reading;
@@ -715,14 +755,15 @@ impl Studio {
         }
         match read {
             _ if late => {}
-            Ok(mut read) => {
+            Ok((mut read, filled)) => {
                 edits.iter().for_each(|edit| read.edit(edit));
                 // Why a gesture did nothing stays until something else is done.
-                if !self.notes.refused {
+                if !self.notes.refused && filled.is_none() {
                     self.trouble = None;
                     self.marks.trouble.clear(cx);
                 }
                 self.shown = edits.is_empty().then(|| text.clone());
+                self.filled = filled.map(Rc::new);
                 if sent {
                     self.tempo = read.song.to_json()["tempo"].as_f64();
                     self.session.send(&text, read);
@@ -738,6 +779,10 @@ impl Studio {
             Err(mistake) => {
                 let (e, at) = *mistake;
                 self.fail(e.to_string(), at.filter(|_| edits.is_empty()), cx);
+                // It may still be one to show.
+                if self.shown.as_ref() != Some(&text) {
+                    self.read(self.text(cx).to_string(), false, cx);
+                }
             }
         }
         if live && std::mem::take(&mut self.reading.again) {
@@ -1050,10 +1095,10 @@ impl Studio {
 
     /// The string of a word of the track on the screen.
     fn strip(&self, index: usize, cx: &Context<Self>) -> Result<(Strip, usize), &'static str> {
-        let (Some(now), Some(track)) = (self.session.now(), self.notes.track) else {
+        let (Some((now, text)), Some(track)) = (self.score(cx), self.notes.track) else {
             return Err("there is no score to change yet");
         };
-        Strip::new(now, track, index, &self.text(cx))
+        Strip::new(now, track, index, &text)
     }
 
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1062,7 +1107,7 @@ impl Studio {
         self.try_again(cx);
         // Delete is for the notes now, until the code is clicked.
         window.focus(&self.notes.focus, cx);
-        if !self.catch_up(cx) {
+        if !self.catch_up(true, cx) {
             return;
         }
         match self.spot(event.position, window) {
@@ -1104,17 +1149,18 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         let text = self.text(cx);
-        let (Some(now), Some(track), Some(from)) = (
-            self.session.now(),
+        let (Some((now, filled)), Some(track), Some(from)) = (
+            self.score(cx),
             self.notes.track,
             self.on_layout(position, window),
         ) else {
             return;
         };
-        match Paint::new(now, track, step, &text, brush) {
+        match Paint::new(now, track, step, &filled, brush) {
             Ok(paint) => {
                 self.notes.paint = Some(Painting {
                     paint,
+                    filled: self.filled.clone(),
                     from,
                     text,
                     edits: Edits::new(),
@@ -1132,6 +1178,10 @@ impl Studio {
             return;
         };
         let outcome = painting.paint.outcome();
+        let outcome = match &painting.filled {
+            Some(filled) => filled.without(outcome),
+            None => outcome,
+        };
         let edits = between(&painting.text, &painting.edits, &outcome.edits);
         painting.edits = outcome.edits;
         let replaced = painting.paint.replaced();
@@ -1196,6 +1246,7 @@ impl Studio {
         };
         self.notes.drag = Some(Drag {
             strip,
+            filled: self.filled.clone(),
             word,
             pitch,
             grip,
@@ -1233,6 +1284,7 @@ impl Studio {
         });
         match added {
             Ok(outcome) => {
+                let outcome = self.written(outcome);
                 self.notes.scroll = Some(scroll);
                 self.notes.chosen = Some((outcome.at.start, last));
                 self.write(outcome, window, cx);
@@ -1247,7 +1299,7 @@ impl Studio {
         self.release(cx);
         self.try_again(cx);
         window.focus(&self.notes.focus, cx);
-        if !self.catch_up(cx) {
+        if !self.catch_up(true, cx) {
             return;
         }
         if let Some(Spot::Note(word, pitch, _)) = self.spot(event.position, window) {
@@ -1258,7 +1310,7 @@ impl Studio {
     /// The key: what is lit, a step, a note, or all of a chord.
     fn delete_note(&mut self, _: &DeleteNote, window: &mut Window, cx: &mut Context<Self>) {
         self.release(cx);
-        if !self.catch_up(cx) {
+        if !self.catch_up(true, cx) {
             return;
         }
         let (Some(now), Some(track), Some(at)) =
@@ -1289,13 +1341,13 @@ impl Studio {
     ) {
         self.notes.chosen = None;
         if self.kind() == Some(Kind::Steps) {
-            let (Some(now), Some(track)) = (self.session.now(), self.notes.track) else {
+            let (Some((now, text)), Some(track)) = (self.score(cx), self.notes.track) else {
                 return;
             };
-            return match Paint::new(now, track, index, &self.text(cx), Brush::Clear) {
+            return match Paint::new(now, track, index, &text, Brush::Clear) {
                 Ok(paint) => {
                     let said = paint.replaced();
-                    self.write(paint.outcome(), window, cx);
+                    self.write(self.written(paint.outcome()), window, cx);
                     let left = self.text(cx);
                     self.notes.said = said.map(|said| (said.into(), left));
                 }
@@ -1305,7 +1357,7 @@ impl Studio {
         match self.strip(index, cx) {
             Ok((strip, word)) => {
                 if let Some(outcome) = strip.delete(word, pitch) {
-                    self.write(outcome, window, cx);
+                    self.write(self.written(outcome), window, cx);
                 }
             }
             Err(why) => self.refuse(why, cx),
@@ -1361,6 +1413,10 @@ impl Studio {
         };
         let to = [by, level].into_iter().find_map(|by| {
             let outcome = drag.strip.drag(drag.word, drag.pitch, drag.grip, by)?;
+            let outcome = match &drag.filled {
+                Some(filled) => filled.without(outcome),
+                None => outcome,
+            };
             Some((by, outcome))
         });
         let Some((by, outcome)) = to else {
@@ -1979,17 +2035,6 @@ impl Studio {
         let room = div().relative().h(px(STATUS)).flex_none();
         room.child(line)
     }
-}
-
-/// What is wrong, and at which byte.
-type Mistake = Box<(Error, Option<usize>)>;
-
-fn understand(text: &str) -> Result<Read, Mistake> {
-    Song::read(text).map(Read::new).map_err(|e| {
-        let at = |line| offset(text, line, e.column.unwrap_or(1));
-        let at = e.line.map(at);
-        Box::new((e, at))
-    })
 }
 
 /// The window without its shadow and its edge.

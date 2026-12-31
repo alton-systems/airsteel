@@ -382,7 +382,11 @@ fn a_bar_of_the_wrong_length_is_told_by_track_and_bar() {
             3,
             "1 step, not 4, if those before",
         ),
-        ("(bars \"\")".to_owned(), 1, "an empty pattern"),
+        (
+            "(bars \"\")".to_owned(),
+            1,
+            "an empty pattern: write \". . . .\" for a bar of rest",
+        ),
     ] {
         let e = error(&snare(4, "", &steps));
         assert_eq!(
@@ -466,7 +470,12 @@ fn a_mistake_is_reported_where_it_was_written() {
         (
             drum("(define f ¶\"\")", "(bars \"x...\" f)"),
             2,
-            "an empty pattern",
+            "an empty pattern: write \". . . .\" for a bar of rest",
+        ),
+        (
+            line("(define f ¶\"\")", "f"),
+            1,
+            "an empty pattern: write \".:4\" for a bar of rest",
         ),
         // The first word of the bar that is wrong.
         (

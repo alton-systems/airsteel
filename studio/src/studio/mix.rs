@@ -392,7 +392,7 @@ impl Studio {
         // What was just typed may have put another track before it.
         let keys = |this: &Self| this.session.now().map(Read::keys).unwrap_or_default();
         let key = keys(self).into_iter().nth(at);
-        if !self.catch_up(cx) {
+        if !self.catch_up(false, cx) {
             return;
         }
         let Some(track) = keys(self).iter().position(|now| Some(now) == key.as_ref()) else {

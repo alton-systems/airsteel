@@ -58,6 +58,10 @@ and `test` in here too.
   a score, they show it, and a gesture is made on it. With a mistake in the text
   they stay as they were, and a gesture changes nothing and says where the
   mistake is.
+- **`(notes "")` and `(steps "")` are shown as an empty bar.** To the language
+  they are a mistake, since they have no length, and nothing new plays until
+  they are mended. The first click there writes the bar of rest with the note in
+  it, for one undo.
 - **The piano roll opens around its notes**, or around c4 if there are none.
 - **The top bar says when they differ**: `unsaved`, and whether it plays `this`,
   the text as it is here, `the file`, or `an older text`, neither of them. It
