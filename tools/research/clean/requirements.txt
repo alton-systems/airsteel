@@ -1,0 +1,8 @@
+# What the figures were made with, besides what tools/transcribe asks for.
+loguru
+mir_eval
+noisereduce
+pyloudnorm
+remotezip
+swift-f0
+torch==2.16.0
