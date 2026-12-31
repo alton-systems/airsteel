@@ -74,6 +74,37 @@ impl Swing {
     }
 }
 
+/// Some of a score's tracks, by their places, from 0.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tracks(u64);
+
+impl Tracks {
+    pub fn new(places: &[usize]) -> Result<Self, String> {
+        let mut tracks = 0;
+        for place in places {
+            if *place >= MAX_TRACKS {
+                return Err(format!(
+                    "there is no track {place}: they go from 0 to {}",
+                    MAX_TRACKS - 1
+                ));
+            }
+            tracks |= 1 << place;
+        }
+        Ok(Self(tracks))
+    }
+
+    pub fn has(self, place: usize) -> bool {
+        place < MAX_TRACKS && self.0 >> place & 1 == 1
+    }
+}
+
+const _: () = assert!(MAX_TRACKS <= u64::BITS as usize);
+
+/// A track's `gain`, if it is one that a score may have.
+pub fn gain(value: f64) -> Result<f32, String> {
+    within("gain", value, 0.0, MAX_GAIN)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Score {
     pub tempo: Tempo,
@@ -408,7 +439,7 @@ impl RawTrack {
         };
         Ok(Track {
             instrument,
-            gain: within("gain", self.gain.unwrap_or(0.5), 0.0, MAX_GAIN)?,
+            gain: gain(self.gain.unwrap_or(0.5))?,
             pan: within("pan", self.pan.unwrap_or(0.0), -1.0, 1.0)?,
             swing: self.swing.map_or(Ok(swing), Swing::from_percent)?,
             drive: within("drive", self.drive.unwrap_or(0.0), 0.0, MAX_DRIVE)?,

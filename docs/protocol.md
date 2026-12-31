@@ -16,18 +16,33 @@ reply doesn't: ignore the ones you don't know.
 {"v":1,"type":"load","id":7,"score":{"tempo":120,"steps_per_bar":4,"track":[{"instrument":"kick","steps":"x..x"}]}}
 {"v":1,"type":"load","id":8,"bar":18,"score":{"tempo":120,"steps_per_bar":4,"track":[{"instrument":"kick","steps":"xx.x"}]}}
 {"v":1,"type":"play"}
+{"v":1,"type":"load","id":8,"mute":[0],"score":{"tempo":120,"steps_per_bar":4,"track":[{"instrument":"kick","steps":"x..x"}]}}
 {"v":1,"type":"tempo","bpm":132.5}
+{"v":1,"type":"mute","id":8,"tracks":[]}
+{"v":1,"type":"gain","id":8,"track":0,"gain":0.4}
 {"v":1,"type":"stop"}
 ```
 
 | Type | What it does |
 |---|---|
-| `load` | Takes a score: the same fields as in [`score.md`](score.md), with `track` a list. While playing, it comes in at the next bar; if another was still waiting, it takes its place. While stopped, it is what `play` starts. Loading doesn't start playing. With an `id`, a whole number from 0 that you choose, there is a `step` for each step of this score. With a `bar`, from 1, a score that comes in while another plays goes on from that bar, and the count with it: for a song that was edited, whose bars moved. Without it the count goes on. `play` always starts at bar 1. |
+| `load` | Takes a score: the same fields as in [`score.md`](score.md), with `track` a list. While playing, it comes in at the next bar; if another was still waiting, it takes its place. While stopped, it is what `play` starts. Loading doesn't start playing. With an `id`, a whole number from 0 that you choose, there is a `step` for each step of this score. With a `bar`, from 1, a score that comes in while another plays goes on from that bar, and the count with it: for a song that was edited, whose bars moved. Without it the count goes on. `play` always starts at bar 1. With `mute`, a list of tracks as in `mute` below, those start muted. |
 | `play` | Starts at bar 1. Does nothing if already playing. |
 | `stop` | Fades out in 10 ms. |
 | `tempo` | Changes the tempo from the next step on, until another score is loaded. |
+| `mute` | Only these `tracks` are silent, by their places in the score, from 0: the others are heard again. At once, in 10 ms, and not at the next bar. A muted track goes on playing: it ducks others as before, and is heard in the middle of its note when it is let back in. |
+| `gain` | The `gain` of a `track`, from 0 to 2, at once and as smoothly. |
 
-`play`, `stop` and `tempo` before any `load` are errors. A field that
+`mute` and `gain` are for the score loaded with that `id`, playing, waiting
+for its bar, or already replaced with a last note that still sounds. Without
+an `id` they are for all of those. They last as long as the score does: the
+next one loaded has its own. A track or an `id` that isn't there changes
+nothing, and is no error: another score may just have taken its place.
+
+They came after version 1, which stays: a program that doesn't send them sees
+no difference. An older engine answers them with an `error`, and refuses a
+`load` with `mute`.
+
+All but `load` before any `load` are errors. A field that
 isn't known is an error. A line has at most 4 MiB.
 
 There is no reply to a request that worked.

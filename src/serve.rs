@@ -35,10 +35,16 @@ impl Session {
             return Err("no score loaded yet".into());
         }
         match request {
-            Request::Load { score, id, bar } => {
+            Request::Load {
+                score,
+                id,
+                bar,
+                mute,
+            } => {
                 let mut program = Program::new(&score, &mut self.bank)?;
                 program.id = id;
                 program.from = bar.map(|bar| u64::from(bar.get()) - 1);
+                program.mute(mute);
                 self.controller.load(program).map_err(|e| e.to_string())?;
                 self.loaded = true;
                 Ok(())
@@ -46,6 +52,14 @@ impl Session {
             Request::Play => self.controller.play().map_err(|e| e.to_string()),
             Request::Stop => self.controller.stop().map_err(|e| e.to_string()),
             Request::Tempo(tempo) => self.controller.tempo(tempo).map_err(|e| e.to_string()),
+            Request::Mute { tracks, id } => {
+                let sent = self.controller.mute(id, tracks);
+                sent.map_err(|e| e.to_string())
+            }
+            Request::Gain { track, gain, id } => {
+                let sent = self.controller.gain(id, track, gain);
+                sent.map_err(|e| e.to_string())
+            }
         }
     }
 

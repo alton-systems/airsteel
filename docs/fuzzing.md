@@ -14,7 +14,7 @@ give either an error with a message or a score. The score then has to play.
 ## The scheduler
 
 A seed makes a session: up to a few hundred **actions**, each a `load`
-of a made-up score, a `play`, a `stop`, a `tempo`, or one callback of so
+of a made-up score, a `play`, a `stop`, a `tempo`, a `mute`, a `gain`, or one callback of so
 many frames. The frames are the only clock. They go through the engine's
 real queues and callback, and a second scheduler, written in the test as
 simply as possible, says what should have happened:

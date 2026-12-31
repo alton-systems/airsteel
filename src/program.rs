@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::clock::StepLength;
 use crate::sample::{Sample, SampleBank};
-use crate::score::{Duck, Instrument, Note, Score, Swing, Synth, Tempo};
+use crate::score::{Duck, Instrument, Note, Score, Swing, Synth, Tempo, Tracks};
 
 #[derive(Debug)]
 pub struct Program {
@@ -24,8 +24,11 @@ pub struct Program {
 #[derive(Debug)]
 pub struct ProgramTrack {
     pub sound: Sound,
-    pub left: f32,
-    pub right: f32,
+    pub gain: f32,
+    /// How much of it goes to each side.
+    pub pan: [f32; 2],
+    /// It plays, and ducks others, but isn't heard.
+    pub muted: bool,
     pub swing: Swing,
     pub drive: f32,
     pub duck: Option<Duck>,
@@ -61,8 +64,9 @@ impl Program {
                 let angle = (track.pan + 1.0) * std::f32::consts::FRAC_PI_4;
                 Ok(ProgramTrack {
                     sound,
-                    left: track.gain * angle.cos(),
-                    right: track.gain * angle.sin(),
+                    gain: track.gain,
+                    pan: [angle.cos(), angle.sin()],
+                    muted: false,
                     swing: track.swing,
                     drive: track.drive,
                     duck: track.duck,
@@ -79,6 +83,13 @@ impl Program {
             beats_per_bar: score.beats_per_bar,
             tracks,
         })
+    }
+
+    /// Only these are muted.
+    pub fn mute(&mut self, muted: Tracks) {
+        for (i, track) in self.tracks.iter_mut().enumerate() {
+            track.muted = muted.has(i);
+        }
     }
 
     pub fn step_length(&self, sample_rate: u32) -> StepLength {

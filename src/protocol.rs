@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::pipewire::Asked;
-use crate::score::{Score, Tempo};
+use crate::score::{Score, Tempo, Tracks, gain};
 
 pub const VERSION: u64 = 1;
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
@@ -22,10 +22,22 @@ pub enum Request {
         id: Option<u64>,
         /// The bar to go on from, from 1, if it comes in while another plays.
         bar: Option<NonZeroU32>,
+        /// Those that start muted.
+        mute: Tracks,
     },
     Play,
     Stop,
     Tempo(Tempo),
+    /// Of the score loaded with `id`, or of any.
+    Mute {
+        tracks: Tracks,
+        id: Option<u64>,
+    },
+    Gain {
+        track: usize,
+        gain: f32,
+        id: Option<u64>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -61,11 +73,22 @@ enum RawRequest {
         score: Value,
         id: Option<u64>,
         bar: Option<NonZeroU32>,
+        #[serde(default)]
+        mute: Vec<usize>,
     },
     Play {},
     Stop {},
     Tempo {
         bpm: f64,
+    },
+    Mute {
+        tracks: Vec<usize>,
+        id: Option<u64>,
+    },
+    Gain {
+        track: usize,
+        gain: f64,
+        id: Option<u64>,
     },
 }
 
@@ -82,14 +105,33 @@ impl Request {
         }
         Ok(
             match serde_json::from_value(value).map_err(|e| e.to_string())? {
-                RawRequest::Load { score, id, bar } => Self::Load {
+                RawRequest::Load {
+                    score,
+                    id,
+                    bar,
+                    mute,
+                } => Self::Load {
                     score: Score::from_json(score)?,
                     id,
                     bar,
+                    mute: Tracks::new(&mute)?,
                 },
                 RawRequest::Play {} => Self::Play,
                 RawRequest::Stop {} => Self::Stop,
                 RawRequest::Tempo { bpm } => Self::Tempo(Tempo::from_bpm(bpm)?),
+                RawRequest::Mute { tracks, id } => Self::Mute {
+                    tracks: Tracks::new(&tracks)?,
+                    id,
+                },
+                RawRequest::Gain {
+                    track,
+                    gain: value,
+                    id,
+                } => {
+                    Tracks::new(&[track])?;
+                    let gain = gain(value)?;
+                    Self::Gain { track, gain, id }
+                }
             },
         )
     }
@@ -147,12 +189,27 @@ mod tests {
         let load = r#"{"v":1,"type":"load","score":{"tempo":120,"steps_per_bar":2,
             "track":[{"instrument":"kick","steps":"x."}]}}"#;
         assert!(
-            matches!(parse(load), Ok(Request::Load { score, id: None, bar: None }) if score.tracks.len() == 1)
+            matches!(parse(load), Ok(Request::Load { score, id: None, bar: None, .. }) if score.tracks.len() == 1)
         );
-        let load = load.replace(r#""type""#, r#""id":7,"type""#);
+        assert_eq!(
+            parse(r#"{"v":1,"type":"mute","tracks":[0,63]}"#),
+            Ok(Request::Mute {
+                tracks: Tracks::new(&[63, 0]).unwrap(),
+                id: None
+            })
+        );
+        assert_eq!(
+            parse(r#"{"v":1,"type":"gain","id":7,"track":2,"gain":0.5}"#),
+            Ok(Request::Gain {
+                track: 2,
+                gain: 0.5,
+                id: Some(7)
+            })
+        );
+        let load = load.replace(r#""type""#, r#""id":7,"mute":[1],"type""#);
         assert!(matches!(
             parse(&load),
-            Ok(Request::Load { id: Some(7), .. })
+            Ok(Request::Load { id: Some(7), mute, .. }) if mute.has(1) && !mute.has(0)
         ));
         let load = load.replace(r#""type""#, r#""bar":9,"type""#);
         assert!(matches!(
@@ -173,6 +230,12 @@ mod tests {
             (r#"{"v":1,"type":"play","loud":true}"#, "loud"),
             (r#"{"v":1,"type":"tempo","bpm":5}"#, "tempo"),
             (r#"{"v":1,"type":"load","bar":0,"score":{}}"#, "nonzero"),
+            (r#"{"v":1,"type":"mute","tracks":[64]}"#, "no track 64"),
+            (
+                r#"{"v":1,"type":"gain","track":64,"gain":1}"#,
+                "no track 64",
+            ),
+            (r#"{"v":1,"type":"gain","track":0,"gain":2.1}"#, "gain"),
             (
                 r#"{"v":1,"type":"load","score":{"tempo":120}}"#,
                 "steps_per_bar",

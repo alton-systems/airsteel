@@ -6,6 +6,7 @@
 
 mod common;
 
+use airsteel_engine::score::Tracks;
 use common::{Rig, wav};
 
 const RATE: u32 = 48_000;
@@ -172,6 +173,49 @@ fn a_dip_does_not_click() {
     rig.load("tempo = 120\nsteps_per_bar = 4");
     rig.run(RATE as usize * 3, 256);
     assert_eq!(rig.swaps().len(), 1);
+    let jump = rig.biggest_jump(1..rig.out.len());
+    assert!(jump < THRESHOLD, "a jump of {jump}");
+}
+
+/// Muted, let back in, and made louder and softer, also in the middle of the
+/// last one, and through a swap, of what still sounds.
+#[test]
+fn a_mute_and_a_gain_act_at_once_and_do_not_click() {
+    let only = |track| Tracks::new(&[track]).unwrap();
+    let mut rig = Rig::new(RATE);
+    rig.load(&held("held-mute.wav", 10 * RATE as usize));
+    rig.controller.play().unwrap();
+    let at = |rig: &Rig| rig.out.last().unwrap()[0];
+    rig.run(30_001, 256);
+    let full = at(&rig);
+    assert!(full > 0.3);
+    rig.controller.mute(None, only(0)).unwrap();
+    rig.run(480, 256);
+    assert!(at(&rig) < 0.001, "10 ms, and not at the next bar");
+    rig.run(480, 256);
+    assert_eq!(at(&rig), 0.0);
+    assert_eq!(rig.callback.sounding_voices(), 1, "it goes on");
+    // Of another track, and of a score that isn't here.
+    rig.controller.mute(Some(9), Tracks::default()).unwrap();
+    rig.run(480, 256);
+    assert_eq!(at(&rig), 0.0);
+    rig.controller.mute(None, only(1)).unwrap();
+    rig.run(481, 256);
+    assert!((at(&rig) - full).abs() < 1e-6);
+
+    rig.controller.gain(None, 0, 0.5).unwrap();
+    rig.run(200, 256);
+    rig.controller.gain(None, 0, 1.5).unwrap();
+    rig.run(481, 256);
+    assert!((at(&rig) - full * 1.5).abs() < 1e-6);
+
+    rig.load("tempo = 97\nsteps_per_bar = 4");
+    rig.run(100_000, 256);
+    assert_eq!(rig.swaps().len(), 1);
+    assert!((at(&rig) - full * 1.5).abs() < 1e-6);
+    rig.controller.mute(None, only(0)).unwrap();
+    rig.run(481, 256);
+    assert_eq!(at(&rig), 0.0, "what was replaced and still sounds");
     let jump = rig.biggest_jump(1..rig.out.len());
     assert!(jump < THRESHOLD, "a jump of {jump}");
 }
