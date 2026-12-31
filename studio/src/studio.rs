@@ -118,6 +118,8 @@ pub struct Studio {
     cursor: usize,
     session: Session,
     reading: Reading,
+    /// The text that the notes were read from, if it was the editor's then.
+    shown: Option<String>,
     engine: Option<Engine>,
     xruns: u64,
     /// What went wrong, and at which byte of the text.
@@ -327,6 +329,7 @@ impl Studio {
             cursor: 0,
             session,
             reading: Reading::default(),
+            shown: None,
             engine: None,
             xruns: 0,
             trouble: None,
@@ -660,34 +663,51 @@ impl Studio {
         reading.last += 1;
         let job = reading.last;
         reading.jobs.push((job, Vec::new()));
-        let read = cx.background_executor().spawn(async move {
-            let read = Song::read(&text).map(Read::new);
-            let read = read.map_err(|e| {
-                let at = e
-                    .line
-                    .map(|line| offset(&text, line, e.column.unwrap_or(1)));
-                (e, at)
-            });
-            (read, sent.then_some(text))
-        });
+        let read = async move { (understand(&text), text) };
+        let read = cx.background_executor().spawn(read);
         cx.spawn(async move |this, cx| {
-            let (read, sent) = read.await;
-            let _ = this.update(cx, |this, cx| this.done(job, sent, read, cx));
+            let (read, text) = read.await;
+            let _ = this.update(cx, |this, cx| this.done(job, sent, text, read, cx));
         })
         .detach();
+    }
+
+    /// Before a gesture: the notes are those of the text, even if it was typed
+    /// a moment ago. With a mistake in it there is nothing to change: that is
+    /// told, and where it is.
+    fn catch_up(&mut self, cx: &mut Context<Self>) -> bool {
+        let text = self.text(cx);
+        if self.shown.as_deref() == Some(&*text) {
+            return true;
+        }
+        match understand(&text) {
+            Ok(read) => {
+                self.session.read(read);
+                self.shown = Some(text.to_string());
+                self.keep_listening(cx);
+                self.point(cx);
+                true
+            }
+            Err(mistake) => {
+                let (e, at) = *mistake;
+                self.fail(e.to_string(), at, cx);
+                false
+            }
+        }
     }
 
     fn done(
         &mut self,
         job: u64,
-        sent: Option<String>,
-        read: Result<Read, (Error, Option<usize>)>,
+        sent: bool,
+        text: String,
+        read: Result<Read, Mistake>,
         cx: &mut Context<Self>,
     ) {
         let reading = &mut self.reading;
         let at = reading.jobs.iter().position(|(id, _)| *id == job);
         let edits = at.map_or(Vec::new(), |at| reading.jobs.remove(at).1);
-        let live = sent.is_none();
+        let live = !sent;
         reading.live &= !live;
         let late = job < reading.sent;
         if !live && !late {
@@ -702,7 +722,8 @@ impl Studio {
                     self.trouble = None;
                     self.marks.trouble.clear(cx);
                 }
-                if let Some(text) = sent {
+                self.shown = edits.is_empty().then(|| text.clone());
+                if sent {
                     self.tempo = read.song.to_json()["tempo"].as_f64();
                     self.session.send(&text, read);
                     self.give();
@@ -714,8 +735,10 @@ impl Studio {
             }
             // Half a word is no mistake: what is typed is judged when sent.
             Err(_) if live => {}
-            Err((e, at)) if edits.is_empty() => self.fail(e.to_string(), at, cx),
-            Err((e, _)) => self.fail(e.to_string(), None, cx),
+            Err(mistake) => {
+                let (e, at) = *mistake;
+                self.fail(e.to_string(), at.filter(|_| edits.is_empty()), cx);
+            }
         }
         if live && std::mem::take(&mut self.reading.again) {
             let text = self.text(cx).to_string();
@@ -866,8 +889,10 @@ impl Studio {
 
     fn show(&mut self, open: bool, full: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.release(cx);
-        if full != self.notes.full {
-            // Other sizes: what was scrolled to is somewhere else.
+        let opens = open && !self.notes.open;
+        if opens || full != self.notes.full {
+            // Other sizes, or other notes since: what was scrolled to is
+            // somewhere else.
             self.notes.scroll = None;
             self.notes.follow = true;
         }
@@ -925,7 +950,12 @@ impl Studio {
             let rect = layout.rect(word.step, word.length, pitch.unwrap_or(0))?;
             let to = layout.reveal(rect, scroll);
             let sideways = pitch.is_none() && pattern.kind == Kind::Notes;
-            Some(if sideways { (to.0, scroll.1) } else { to })
+            // Typed before it, the notes may be out of view.
+            Some(match sideways {
+                true if layout.sees_a_note(pattern, scroll.1) => (to.0, scroll.1),
+                true => (to.0, layout.home().1),
+                false => to,
+            })
         });
         // The one that takes the least scrolling.
         let far = |to: &(f32, f32)| (to.0 - scroll.0).abs() + (to.1 - scroll.1).abs();
@@ -1032,6 +1062,9 @@ impl Studio {
         self.try_again(cx);
         // Delete is for the notes now, until the code is clicked.
         window.focus(&self.notes.focus, cx);
+        if !self.catch_up(cx) {
+            return;
+        }
         match self.spot(event.position, window) {
             Some(Spot::Note(step, ..)) if self.kind() == Some(Kind::Steps) => {
                 let brush = match event.modifiers.shift {
@@ -1214,6 +1247,9 @@ impl Studio {
         self.release(cx);
         self.try_again(cx);
         window.focus(&self.notes.focus, cx);
+        if !self.catch_up(cx) {
+            return;
+        }
         if let Some(Spot::Note(word, pitch, _)) = self.spot(event.position, window) {
             self.delete(word, Some(pitch), window, cx);
         }
@@ -1222,6 +1258,9 @@ impl Studio {
     /// The key: what is lit, a step, a note, or all of a chord.
     fn delete_note(&mut self, _: &DeleteNote, window: &mut Window, cx: &mut Context<Self>) {
         self.release(cx);
+        if !self.catch_up(cx) {
+            return;
+        }
         let (Some(now), Some(track), Some(at)) =
             (self.session.now(), self.notes.track, &self.notes.word)
         else {
@@ -1940,6 +1979,17 @@ impl Studio {
         let room = div().relative().h(px(STATUS)).flex_none();
         room.child(line)
     }
+}
+
+/// What is wrong, and at which byte.
+type Mistake = Box<(Error, Option<usize>)>;
+
+fn understand(text: &str) -> Result<Read, Mistake> {
+    Song::read(text).map(Read::new).map_err(|e| {
+        let at = |line| offset(text, line, e.column.unwrap_or(1));
+        let at = e.line.map(at);
+        Box::new((e, at))
+    })
 }
 
 /// The window without its shadow and its edge.

@@ -14,7 +14,7 @@ use gpui::{
 use gpui_component::input::InputHitArea;
 
 use super::{AlsoSolo, HearAll, Mute, Solo, Studio};
-use crate::score::{Gain, Key};
+use crate::score::{Gain, Key, Read};
 use crate::theme::{self, colour, faint};
 
 /// Beside the code, for the buttons of each track.
@@ -370,7 +370,7 @@ impl Studio {
     /// The wheel over a track: its gain, in the text and at once in the engine.
     fn turn(
         &mut self,
-        track: usize,
+        at: usize,
         event: &ScrollEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -389,6 +389,15 @@ impl Studio {
         }
         self.turned -= notches;
         self.try_again(cx);
+        // What was just typed may have put another track before it.
+        let keys = |this: &Self| this.session.now().map(Read::keys).unwrap_or_default();
+        let key = keys(self).into_iter().nth(at);
+        if !self.catch_up(cx) {
+            return;
+        }
+        let Some(track) = keys(self).iter().position(|now| Some(now) == key.as_ref()) else {
+            return;
+        };
         match self.louder(track, notches as i32, cx) {
             Ok(change) => self.write_gain(track, change, window, cx),
             Err(why) => self.refuse(why, cx),

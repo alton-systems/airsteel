@@ -4,6 +4,8 @@
 
 use airsteel::{Kind, Pattern};
 
+use crate::score::is_rest;
+
 /// The strip at the left: the names of the notes, or the numbers of the bars.
 pub const LABELS: f32 = 48.0;
 const STEP: std::ops::RangeInclusive<f32> = 15.0..=80.0;
@@ -65,7 +67,12 @@ impl Layout {
                 let high = i32::from(pitches().max().unwrap_or(60)) + AROUND;
                 let shown = (high - low + 1).max(SEMITONES) as f32;
                 let height = fit(view.1 / shown, ROW);
-                let middle = (HIGHEST - high) as f32 + (high - low + 1) as f32 / 2.0;
+                let mut middle = (HIGHEST - high) as f32 + (high - low + 1) as f32 / 2.0;
+                if (high - low + 1) as f32 * height > view.1 {
+                    // There may be none in the middle: around the first one.
+                    let first = pitches().next().unwrap_or(60);
+                    middle = (HIGHEST - i32::from(first)) as f32 + 0.5;
+                }
                 (pattern.steps, height, HIGHEST as u32 + 1, middle)
             }
         };
@@ -87,6 +94,16 @@ impl Layout {
     /// middle.
     pub fn home(&self) -> (f32, f32) {
         self.clamp((0.0, self.middle - self.view.1 / 2.0))
+    }
+
+    /// Whether some note is at a height that is in view, or there is none.
+    pub fn sees_a_note(&self, pattern: &Pattern, scroll: f32) -> bool {
+        let mut pitches = pattern.words.iter().flat_map(|word| word.pitches());
+        pattern.words.iter().all(is_rest)
+            || pitches.any(|pitch| {
+                let top = (self.highest - i32::from(pitch)) as f32 * self.height - scroll;
+                top >= 0.0 && top + self.height <= self.view.1
+            })
     }
 
     /// The step and the pitch at a point of the roll, where there is no note.

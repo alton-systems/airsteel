@@ -54,6 +54,11 @@ and `test` in here too.
   not sent.
 - **With a mistake in it, the old music goes on**, and the mistake is marked at
   its line and column. A click on the message goes there.
+- **The notes are those of the text**, sent or not: as soon as what is typed is
+  a score, they show it, and a gesture is made on it. With a mistake in the text
+  they stay as they were, and a gesture changes nothing and says where the
+  mistake is.
+- **The piano roll opens around its notes**, or around c4 if there are none.
 - **The top bar says when they differ**: `unsaved`, and whether it plays `this`,
   the text as it is here, `the file`, or `an older text`, neither of them. It
   goes by what is heard, so a change counts once its bar has started. In a
