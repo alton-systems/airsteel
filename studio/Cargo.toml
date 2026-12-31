@@ -26,6 +26,10 @@ gpui-component = "=1.2.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "x11"] }
 serde_json = "1.0.157"
 
+# A window that is only in memory, for the tests of gestures and their undo.
+[dev-dependencies]
+gpui = { version = "=0.3.0", features = ["test-support"] }
+
 [profile.dev]
 opt-level = 1
 

@@ -157,6 +157,21 @@ impl Layout {
         }
     }
 
+    /// The words of the grid under a line from a point to another, in order: a
+    /// quick hand jumps over some.
+    pub fn crossed(&self, pattern: &Pattern, from: (f32, f32), to: (f32, f32)) -> Vec<usize> {
+        let (x, y) = (to.0 - from.0, to.1 - from.1);
+        let cells = (x.abs() / self.width).max(y.abs() / self.height);
+        let points = (cells * 4.0).ceil().max(1.0);
+        let mut words: Vec<usize> = (0..=points as u32)
+            .map(|i| i as f32 / points)
+            .filter_map(|part| self.hit(pattern, from.0 + x * part, from.1 + y * part))
+            .map(|(word, _)| word)
+            .collect();
+        words.dedup();
+        words
+    }
+
     /// The furthest it scrolls, right and down.
     pub fn limits(&self) -> (f32, f32) {
         let columns = match self.kind {
@@ -265,6 +280,14 @@ mod tests {
             let (x, y) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
             assert_eq!(layout.hit(pattern, x, y), Some((index, 0)));
         }
+        // All those between two points, however far apart, and none outside.
+        let at = |column: f32, row: f32| (LABELS + column * layout.width, row * layout.height);
+        assert_eq!(
+            layout.crossed(pattern, at(0.5, 0.5), at(9.0, 0.5)),
+            [0, 1, 2, 3]
+        );
+        assert_eq!(layout.crossed(pattern, at(2.5, 0.5), at(2.5, 1.5)), [2, 6]);
+        assert_eq!(layout.crossed(pattern, at(1.5, 1.5), at(1.5, 1.5)), [5]);
         let past = (LABELS + 4.5 * layout.width, 10.0);
         assert_eq!(layout.hit(pattern, past.0, past.1), None);
         assert_eq!(layout.hit(pattern, LABELS + 1.0, 2.5 * layout.height), None);
