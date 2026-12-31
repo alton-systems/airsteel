@@ -213,6 +213,18 @@ impl Track {
         })
     }
 
+    /// It plays one note at a time: `(mono #t)`.
+    pub fn is_mono(&self) -> bool {
+        let mono = self.fields.iter().find(|field| field.name == "mono");
+        matches!(
+            mono,
+            Some(Field {
+                value: Value::Plain(Data::Bool(true)),
+                ..
+            })
+        )
+    }
+
     /// The word that a message of the engine's is about, and what it says of
     /// it. It starts with the word, in quotes, ` at step 5: `.
     fn wrong_word<'a>(&self, message: &'a str) -> Option<(&Word, &'a str)> {

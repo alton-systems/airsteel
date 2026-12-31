@@ -533,6 +533,14 @@ pub fn without_pitch(written: &str, index: usize) -> Option<String> {
     Some(pitches.join("+") + rest)
 }
 
+/// `written`, a note or a chord, with one more: `a1:3@90` and `c2` make
+/// `a1+c2:3@90`.
+pub fn with_pitch(written: &str, name: &str) -> String {
+    let end = written.find([':', '@', '~']).unwrap_or(written.len());
+    let (pitches, rest) = written.split_at(end);
+    format!("{pitches}+{name}{rest}")
+}
+
 /// The name of a note that nobody has written yet: 61 is `c#4`, or `db4`.
 pub fn name_of(midi: u8, flats: bool) -> String {
     let accidental = if flats {
@@ -682,6 +690,12 @@ mod tests {
         assert_eq!(without(2).as_deref(), Some("a1+c#2:4@90"));
         assert_eq!(without(3), None);
         assert_eq!(without_pitch("a1:4", 0), None);
+    }
+
+    #[test]
+    fn a_note_joins_another() {
+        assert_eq!(with_pitch("a1:3@90", "c2"), "a1+c2:3@90");
+        assert_eq!(with_pitch("36+40", "43"), "36+40+43");
     }
 
     #[test]
