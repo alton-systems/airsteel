@@ -35,9 +35,10 @@ impl Session {
             return Err("no score loaded yet".into());
         }
         match request {
-            Request::Load { score, id } => {
+            Request::Load { score, id, bar } => {
                 let mut program = Program::new(&score, &mut self.bank)?;
                 program.id = id;
+                program.from = bar.map(|bar| u64::from(bar.get()) - 1);
                 self.controller.load(program).map_err(|e| e.to_string())?;
                 self.loaded = true;
                 Ok(())

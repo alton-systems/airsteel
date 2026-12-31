@@ -3,6 +3,7 @@
 //! object to a line.
 
 use std::io::{BufRead, Read};
+use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -19,6 +20,8 @@ pub enum Request {
         score: Score,
         /// To be told each step of it.
         id: Option<u64>,
+        /// The bar to go on from, from 1, if it comes in while another plays.
+        bar: Option<NonZeroU32>,
     },
     Play,
     Stop,
@@ -54,10 +57,16 @@ pub enum Reply {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 enum RawRequest {
-    Load { score: Value, id: Option<u64> },
+    Load {
+        score: Value,
+        id: Option<u64>,
+        bar: Option<NonZeroU32>,
+    },
     Play {},
     Stop {},
-    Tempo { bpm: f64 },
+    Tempo {
+        bpm: f64,
+    },
 }
 
 impl Request {
@@ -73,9 +82,10 @@ impl Request {
         }
         Ok(
             match serde_json::from_value(value).map_err(|e| e.to_string())? {
-                RawRequest::Load { score, id } => Self::Load {
+                RawRequest::Load { score, id, bar } => Self::Load {
                     score: Score::from_json(score)?,
                     id,
+                    bar,
                 },
                 RawRequest::Play {} => Self::Play,
                 RawRequest::Stop {} => Self::Stop,
@@ -137,12 +147,17 @@ mod tests {
         let load = r#"{"v":1,"type":"load","score":{"tempo":120,"steps_per_bar":2,
             "track":[{"instrument":"kick","steps":"x."}]}}"#;
         assert!(
-            matches!(parse(load), Ok(Request::Load { score, id: None }) if score.tracks.len() == 1)
+            matches!(parse(load), Ok(Request::Load { score, id: None, bar: None }) if score.tracks.len() == 1)
         );
         let load = load.replace(r#""type""#, r#""id":7,"type""#);
         assert!(matches!(
             parse(&load),
             Ok(Request::Load { id: Some(7), .. })
+        ));
+        let load = load.replace(r#""type""#, r#""bar":9,"type""#);
+        assert!(matches!(
+            parse(&load),
+            Ok(Request::Load { bar: Some(bar), .. }) if bar.get() == 9
         ));
     }
 
@@ -157,6 +172,7 @@ mod tests {
             (r#"{"v":1,"type":"jump"}"#, "jump"),
             (r#"{"v":1,"type":"play","loud":true}"#, "loud"),
             (r#"{"v":1,"type":"tempo","bpm":5}"#, "tempo"),
+            (r#"{"v":1,"type":"load","bar":0,"score":{}}"#, "nonzero"),
             (
                 r#"{"v":1,"type":"load","score":{"tempo":120}}"#,
                 "steps_per_bar",

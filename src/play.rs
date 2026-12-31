@@ -12,6 +12,7 @@ use notify::event::{AccessKind, AccessMode, EventKind, ModifyKind, RenameMode};
 use notify::{Event, RecommendedWatcher, RecursiveMode};
 
 use crate::device;
+use crate::link::Step;
 use crate::program::Program;
 use crate::sample::SampleBank;
 use crate::score::{MAX_SCORE_BYTES, Score};
@@ -21,12 +22,69 @@ pub fn play(path: &Path, buffer: Option<u32>) -> Result<(), String> {
     play_as(path, buffer, Score::from_toml)
 }
 
+/// What [`play_as`] plays.
+pub trait Playable {
+    fn score(&self) -> &Score;
+
+    /// The bar to go on from when this takes over from `old`, which is playing
+    /// `bar`, both from 0. `None` goes on counting.
+    fn go_on(&self, _old: &Self, _bar: u64) -> Option<u64> {
+        None
+    }
+}
+
+/// The scores that were given to play.
+struct Given<P> {
+    /// With the ids of their programs. The first one plays, and the others wait
+    /// for their bar, or never had one.
+    scores: Vec<(u64, P)>,
+    /// The bar that plays, from 0.
+    bar: u64,
+    next_id: u64,
+}
+
+impl<P> Default for Given<P> {
+    fn default() -> Self {
+        Self {
+            scores: Vec::new(),
+            bar: 0,
+            next_id: 0,
+        }
+    }
+}
+
+impl<P: Playable> Given<P> {
+    /// Makes `program`, of `score`, one that goes on from where the music is.
+    fn give(&mut self, score: P, program: &mut Program) {
+        program.id = Some(self.next_id);
+        let playing = self.scores.first();
+        program.from = playing.and_then(|(_, old)| score.go_on(old, self.bar));
+        self.scores.push((self.next_id, score));
+        self.next_id += 1;
+    }
+
+    fn started(&mut self, step: Step) {
+        let mut ids = self.scores.iter().map(|(id, _)| Some(*id));
+        if let Some(at) = ids.position(|id| id == step.id) {
+            // What was before it won't come back.
+            self.scores.drain(..at);
+            self.bar = step.bar;
+        }
+    }
+}
+
+impl Playable for Score {
+    fn score(&self) -> &Score {
+        self
+    }
+}
+
 /// The same, for a score written in some other way: `read` makes one of the
 /// file's text. An error of its keeps the old score playing.
-pub fn play_as(
+pub fn play_as<P: Playable>(
     path: &Path,
     buffer: Option<u32>,
-    read: impl Fn(&str) -> Result<Score, String>,
+    read: impl Fn(&str) -> Result<P, String>,
 ) -> Result<(), String> {
     // Everything that can be wrong with the score is told before the
     // device opens.
@@ -40,7 +98,9 @@ pub fn play_as(
 
     let (mut output, mut controller) = device::open(buffer)?;
     let mut bank = SampleBank::new(output.sample_rate, folder_of(path));
-    let program = Program::new(&score, &mut bank)?;
+    let mut program = Program::new(score.score(), &mut bank)?;
+    let mut given = Given::default();
+    given.give(score, &mut program);
     controller.load(program).map_err(|e| e.to_string())?;
     controller.play().map_err(|e| e.to_string())?;
     eprintln!("playing {} at {output}; Ctrl+C stops", path.display());
@@ -54,7 +114,9 @@ pub fn play_as(
                     return Ok(false);
                 }
                 text = new;
-                let program = Program::new(&read(&text)?, &mut bank)?;
+                let score = read(&text)?;
+                let mut program = Program::new(score.score(), &mut bank)?;
+                given.give(score, &mut program);
                 controller.load(program).map_err(|e| e.to_string())?;
                 Ok(true)
             });
@@ -64,7 +126,9 @@ pub fn play_as(
                 Err(e) => eprintln!("not reloaded, the old score plays on: {e}"),
             }
         }
-        while controller.next_step().is_some() {}
+        while let Some(step) = controller.next_step() {
+            given.started(step);
+        }
         if controller.free_retired() > 0 {
             bank.free_unused();
         }
@@ -180,5 +244,43 @@ mod tests {
         std::fs::rename(folder.join("other"), &path).unwrap();
         assert!(changed());
         assert!(!changed());
+    }
+
+    /// Asks to go on at the bar it is given, and a hundred for each score.
+    struct Asks(Score, u64);
+
+    impl Playable for Asks {
+        fn score(&self) -> &Score {
+            &self.0
+        }
+
+        fn go_on(&self, old: &Self, bar: u64) -> Option<u64> {
+            Some(old.1 * 100 + bar)
+        }
+    }
+
+    #[test]
+    fn a_score_goes_on_from_the_one_that_plays() {
+        let mut given = Given::default();
+        let give = |given: &mut Given<Asks>, n| {
+            let score = Score::from_toml("tempo = 120\nsteps_per_bar = 4").unwrap();
+            let mut bank = SampleBank::new(48_000, PathBuf::new());
+            let mut program = Program::new(&score, &mut bank).unwrap();
+            given.give(Asks(score, n), &mut program);
+            (program.id, program.from)
+        };
+        let started = |id, bar| Step {
+            id: Some(id),
+            bar,
+            step: 0,
+        };
+        assert_eq!(give(&mut given, 1), (Some(0), None));
+        given.started(started(0, 7));
+        // Two saves in one bar: the first never plays.
+        assert_eq!(give(&mut given, 2), (Some(1), Some(107)));
+        assert_eq!(give(&mut given, 3), (Some(2), Some(107)));
+        given.started(started(2, 108));
+        assert_eq!(given.scores.len(), 1);
+        assert_eq!(give(&mut given, 4), (Some(3), Some(408)));
     }
 }

@@ -31,7 +31,8 @@ pub struct StepStart {
     /// Within the bar.
     pub step: u32,
     /// Counted from bar 0, as if the current score had always played: a
-    /// pattern of two bars stays in its place through a swap.
+    /// pattern of two bars stays in its place through a swap, unless the new
+    /// score says which bar it goes on from.
     pub steps_since_start: u64,
     pub time: StepTime,
     pub swapped: bool,
@@ -115,6 +116,9 @@ impl Sequencer {
         {
             retired = Retired(self.current.replace(program));
             swapped = true;
+            if let Some(bar) = self.current.as_ref().and_then(|new| new.from) {
+                self.bar = bar;
+            }
         }
         let program = self.current.as_deref()?;
         // Pairs are counted in the bar: an odd one ends in a step alone.

@@ -12,7 +12,10 @@ pub const MAX_SCORE_BYTES: usize = 1024 * 1024;
 pub const MAX_TRACKS: usize = 64;
 pub const MAX_STEPS_PER_BAR: u32 = 64;
 pub const MAX_BEATS_PER_BAR: u32 = 16;
-pub const MAX_BARS_PER_PATTERN: u32 = 64;
+/// Room for a whole song: a quarter of an hour at 130 beats a minute.
+pub const MAX_BARS_PER_PATTERN: u32 = 512;
+/// In all the tracks: as many as 64 of them have in 64 full bars.
+pub const MAX_NOTES: usize = 1 << 21;
 pub const MAX_CHORD: usize = 8;
 /// How many hits fit in a step.
 pub const MAX_ROLL: u32 = 8;
@@ -248,6 +251,7 @@ impl RawScore {
             ));
         }
         let names: Vec<Option<String>> = self.tracks.iter().map(|t| t.name.clone()).collect();
+        let mut notes = 0;
         let tracks = self
             .tracks
             .into_iter()
@@ -257,8 +261,14 @@ impl RawScore {
                     Some(name) => format!("track {} ({name})", i + 1),
                     None => format!("track {}", i + 1),
                 };
-                raw.check(steps_per_bar, swing, i, &names)
-                    .map_err(|e| format!("{label}: {e}"))
+                let track = raw
+                    .check(steps_per_bar, swing, i, &names)
+                    .map_err(|e| format!("{label}: {e}"))?;
+                notes += track.notes.len();
+                match notes <= MAX_NOTES {
+                    true => Ok(track),
+                    false => Err(format!("the score has over {MAX_NOTES} notes")),
+                }
             })
             .collect::<Result<_, _>>()?;
         Ok(Score {

@@ -454,9 +454,9 @@ fn a_mistake_is_reported_where_it_was_written() {
             "moved +40 semitones",
         ),
         (
-            line("(define f \"a1:200 ¶a1:200\")", "f"),
-            51,
-            "over 64 bars",
+            line("(define f \"a1:2000 ¶a1:2000\")", "f"),
+            501,
+            "over 512 bars",
         ),
         (
             drum("(define f ¶\"\")", "(bars \"x...\" f)"),
@@ -570,7 +570,7 @@ fn an_error_in_a_track_names_it() {
         ("(notes \"128:4\")", "a note is a name"),
         ("(notes \"a1:0\")", "the length"),
         ("(notes (transpose 90 \"a4:4\"))", "moved +90 semitones"),
-        ("(notes \"a1:300\")", "over 64 bars"),
+        ("(notes \"a1:3000\")", "over 512 bars"),
         // The engine's own checks, with the names of here.
         (
             "(notes \"a1:4\") (pitch-time 0.1)",
