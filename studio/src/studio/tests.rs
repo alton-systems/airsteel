@@ -15,6 +15,8 @@ use serde_json::Value;
 
 use super::*;
 
+mod record;
+
 const SOURCE: &str = r#"(tempo 120)
 (steps-per-bar 8)
 (define beat "X . x*3 .  . o . .") ; as it was
@@ -595,14 +597,18 @@ struct Ear {
 }
 
 impl Ear {
-    /// The studio plays, and the first step is heard.
-    fn on(hands: &mut Hands) -> Self {
+    fn deaf(hands: &mut Hands) -> Self {
         let (engine, asked) = Engine::deaf();
         hands
             .studio
             .update(hands.cx, |this, _| this.engine = Some(engine));
+        Self { asked, last: None }
+    }
+
+    /// The studio plays, and the first step is heard.
+    fn on(hands: &mut Hands) -> Self {
+        let mut ear = Self::deaf(hands);
         hands.press("ctrl-space");
-        let mut ear = Self { asked, last: None };
         assert_eq!(ear.loads().len(), 1);
         ear.bar(hands);
         ear
@@ -634,7 +640,8 @@ impl Ear {
 
 impl Hands<'_> {
     fn hear(&mut self, said: Said) {
-        self.studio.update(self.cx, |this, cx| this.hear(said, cx));
+        self.studio
+            .update_in(self.cx, |this, window, cx| this.hear(said, window, cx));
         self.cx.run_until_parked();
     }
 
