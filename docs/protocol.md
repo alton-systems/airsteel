@@ -14,6 +14,7 @@ reply doesn't: ignore the ones you don't know.
 ```json
 {"v":1,"type":"load","score":{"tempo":120,"steps_per_bar":4,"track":[{"instrument":"kick","steps":"x..x*3"},{"instrument":"synth","notes":"36:2 48:2"}]}}
 {"v":1,"type":"load","id":7,"score":{"tempo":120,"steps_per_bar":4,"track":[{"instrument":"kick","steps":"x..x"}]}}
+{"v":1,"type":"load","id":8,"bar":18,"score":{"tempo":120,"steps_per_bar":4,"track":[{"instrument":"kick","steps":"xx.x"}]}}
 {"v":1,"type":"play"}
 {"v":1,"type":"tempo","bpm":132.5}
 {"v":1,"type":"stop"}
@@ -21,7 +22,7 @@ reply doesn't: ignore the ones you don't know.
 
 | Type | What it does |
 |---|---|
-| `load` | Takes a score: the same fields as in [`score.md`](score.md), with `track` a list. While playing, it comes in at the next bar; if another was still waiting, it takes its place. While stopped, it is what `play` starts. Loading doesn't start playing. With an `id`, a whole number from 0 that you choose, there is a `step` for each step of this score. |
+| `load` | Takes a score: the same fields as in [`score.md`](score.md), with `track` a list. While playing, it comes in at the next bar; if another was still waiting, it takes its place. While stopped, it is what `play` starts. Loading doesn't start playing. With an `id`, a whole number from 0 that you choose, there is a `step` for each step of this score. With a `bar`, from 1, a score that comes in while another plays goes on from that bar, and the count with it: for a song that was edited, whose bars moved. Without it the count goes on. `play` always starts at bar 1. |
 | `play` | Starts at bar 1. Does nothing if already playing. |
 | `stop` | Fades out in 10 ms. |
 | `tempo` | Changes the tempo from the next step on, until another score is loaded. |
@@ -44,7 +45,7 @@ There is no reply to a request that worked.
 | Type | When |
 |---|---|
 | `ready` | Once, first: the device is open. With its sample rate, and how many frames it asks for at a time (`buffer`), and whether the system gave the audio thread real-time priority (`realtime`). Without it the engine works the same, but a busy machine can make it late. `device_rate` is the sound card's own rate, or `null` if it isn't known: when it isn't `sample_rate`, something on the way resamples. `pipewire` is what was asked of PipeWire, in frames over frames a second: a `latency`, which is a wish, or a `quantum`, which holds for every program (`--force-quantum`). It is `null` if the sound doesn't go through it. |
-| `bar` | A bar started, counting from 1 at each `play`. It is sent when the bar is computed, a little before it is heard: the device's latency. |
+| `bar` | A bar started, counting from 1 at each `play`, or from the `bar` of a `load`. It is sent when the bar is computed, a little before it is heard: the device's latency. |
 | `step` | A step started, of the score loaded with this `id`: the bar, and the step in it, both from 1. Only for a score that was loaded with one. It comes with the same lead over the sound as `bar`, and right after it on the first step. A swing isn't in it: a swung track plays the step a little later. |
 | `error` | A request was refused, or the device had a problem, such as no longer asking for sound. A refused request changes nothing: what was playing plays on. |
 | `xrun` | The device ran out of sound, `count` times since the last one. There was a gap, and the engine goes on. |

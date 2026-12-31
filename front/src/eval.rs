@@ -456,14 +456,17 @@ impl Arg {
 #[cfg(test)]
 mod tests {
     use airsteel_engine::score::{
-        MAX_BARS_PER_PATTERN, MAX_CHORD, MAX_SCORE_BYTES, MAX_STEPS_PER_BAR, MAX_TRACKS,
+        MAX_CHORD, MAX_SCORE_BYTES, MAX_STEPS_PER_BAR, MAX_TRACKS,
     };
 
     use super::*;
 
+    /// With every track and every step full, as many as fit.
+    const BARS: u32 = 64;
+
     /// 64 bars, each a string of its own, with every step a chord of eight.
     fn bars(of: impl Fn(u32) -> String) -> String {
-        (0..MAX_BARS_PER_PATTERN)
+        (0..BARS)
             .map(|bar| format!("\"{}\"\n", of(bar)))
             .collect()
     }
@@ -514,7 +517,7 @@ mod tests {
             let full = evaluate_within(&source, half).unwrap();
             assert_eq!(full.tracks.len(), MAX_TRACKS);
             let song = crate::Song::read(&source).unwrap();
-            let bars = MAX_BARS_PER_PATTERN * song.steps_per_bar();
+            let bars = BARS * song.steps_per_bar();
             for track in &song.tracks {
                 let Some(crate::Value::Pattern(pattern)) = track.fields.last().map(|f| &f.value)
                 else {

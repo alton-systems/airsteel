@@ -113,7 +113,7 @@ Up to 64, each a `[[track]]`:
 | `steps` | the pattern of a drum or a sample | below |
 | `notes` | the pattern of a synth | below |
 
-A pattern lasts a whole number of bars, up to 64, and then repeats.
+A pattern lasts a whole number of bars, up to 512, and then repeats.
 Tracks may have patterns of different lengths. Spaces and new lines only
 separate.
 

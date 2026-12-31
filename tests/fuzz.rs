@@ -58,13 +58,14 @@ const BASS_808: &str = "tempo = 130\nsteps_per_bar = 8\nswing = 60\n[[track]]\n\
      duck_release = 0.1\nnotes = \"33:3@110~ 36:2 .:2 40~\"\n\
      [[track]]\nname = \"kick\"\ninstrument = \"kick\"\nsteps = \"X.o*3xX*8...\"\n";
 
-const REQUESTS: [&str; 6] = [
+const REQUESTS: [&str; 7] = [
     r#"{"v":1,"type":"load","score":{"tempo":120,"steps_per_bar":4,"track":[{"instrument":"kick","steps":"x..."},{"instrument":"synth","wave":"sine","notes":"60+64:2@90 . 36","gain":0.5}]}}"#,
     r#"{"v":1,"type":"load","id":7,"score":{"tempo":90,"steps_per_bar":2}}"#,
     r#"{"v":1,"type":"play"}"#,
     r#"{"v":1,"type":"stop"}"#,
     r#"{"v":1,"type":"tempo","bpm":99.5}"#,
     r#"{"v":1,"type":"load","score":{"tempo":20,"steps_per_bar":1}}"#,
+    r#"{"v":1,"type":"load","id":8,"bar":17,"score":{"tempo":90,"steps_per_bar":2,"track":[{"instrument":"hat","steps":"x."}]}}"#,
 ];
 
 /// What breaks parsers, and what scores and messages are made of.
@@ -281,6 +282,8 @@ struct ExpectedTrack {
 struct Expected {
     /// Half of the scores are loaded with one: those of an even seed.
     id: Option<u64>,
+    /// And a third with a bar to go on from.
+    from: Option<u64>,
     milli_bpm: u32,
     beats: u32,
     steps_per_bar: u32,
@@ -289,6 +292,10 @@ struct Expected {
 
 fn id_of(seed: u64) -> Option<u64> {
     seed.is_multiple_of(2).then_some(seed)
+}
+
+fn from_of(seed: u64) -> Option<u64> {
+    seed.is_multiple_of(3).then_some(seed % 200)
 }
 
 /// A random score, as its text and as what the text means.
@@ -395,6 +402,7 @@ fn made_up(seed: u64) -> (String, Expected) {
     }
     let expected = Expected {
         id: id_of(seed),
+        from: from_of(seed),
         milli_bpm,
         beats,
         steps_per_bar,
@@ -523,7 +531,6 @@ impl Model {
                 "step {step} of bar {bar} at {frame}, not {}",
                 self.next
             );
-            assert_eq!((bar, step), (self.bar, self.step), "a step lost or doubled");
             assert_eq!(
                 swapped,
                 step == 0 && self.pending.is_some(),
@@ -531,7 +538,10 @@ impl Model {
             );
             if swapped {
                 self.current = self.pending.take();
+                let from = self.current.as_ref().and_then(|score| score.from);
+                self.bar = from.unwrap_or(self.bar);
             }
+            assert_eq!((bar, step), (self.bar, self.step), "a step lost or doubled");
             let score = self.current.as_ref().expect("playing needs a score");
             assert_eq!(id, score.id, "the step of another score");
             let length = 60_000.0 * f64::from(score.beats) * f64::from(self.rate)
@@ -608,6 +618,7 @@ fn session(rate: u32, actions: &[Action]) {
                 let score = Score::from_toml(&made_up(seed).0).unwrap();
                 let mut program = Program::new(&score, &mut rig.bank).unwrap();
                 program.id = id_of(seed);
+                program.from = from_of(seed);
                 rig.controller.load(program)
             }
             Action::Play => rig.controller.play(),

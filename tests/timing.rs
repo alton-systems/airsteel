@@ -3,6 +3,7 @@
 
 mod common;
 
+use airsteel_engine::engine::Happening;
 use common::{Rig, frame_of, tmp, wav};
 
 const RATES: [u32; 4] = [44_100, 48_000, 96_000, 22_050];
@@ -181,4 +182,39 @@ fn a_long_pattern_stays_in_its_place_through_a_swap() {
         assert!(clicks(&rig.out, 0).iter().all(|f| f / 48_000 % 2 == 1));
         assert!(!clicks(&rig.out, 0).is_empty());
     }
+}
+
+#[test]
+fn a_swap_can_say_the_bar_it_goes_on_from() {
+    let score = "tempo = 120\nsteps_per_bar = 2\n[[track]]\ninstrument = \"hat\"\n\
+                 steps = \"x. .. .x\"";
+    let program = |rig: &mut Rig, from| {
+        let score = airsteel_engine::score::Score::from_toml(score).unwrap();
+        let mut program = airsteel_engine::program::Program::new(&score, &mut rig.bank).unwrap();
+        program.from = from;
+        program
+    };
+    let mut rig = Rig::new(48_000);
+    // It only counts for one that takes over: play starts at the first bar.
+    let first = program(&mut rig, Some(5));
+    rig.controller.load(first).unwrap();
+    rig.controller.play().unwrap();
+    // A bar is 96000 frames. This is in the second.
+    rig.run(100_000, 256);
+    let second = program(&mut rig, Some(8));
+    rig.controller.load(second).unwrap();
+    rig.run(200_000, 256);
+    assert_eq!(rig.swaps(), [192_000]);
+    let bars: Vec<u64> = rig.steps().iter().map(|s| s.1).collect();
+    assert_eq!(bars, [0, 0, 1, 1, 8, 8, 9]);
+    // Bar 8 is the third of the pattern.
+    let notes: Vec<u64> = rig
+        .log
+        .iter()
+        .filter_map(|h| match h {
+            Happening::Note { frame, .. } => Some(*frame),
+            Happening::Step { .. } => None,
+        })
+        .collect();
+    assert_eq!(notes, [0, 240_000, 288_000]);
 }

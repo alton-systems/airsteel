@@ -17,8 +17,19 @@ const MAX_FRAMES: u64 = (u32::MAX as u64 - 1024) / 8;
 
 pub fn render(path: &Path, bars: u32, rate: u32, out: &Path) -> Result<(), String> {
     let score = Score::from_toml(&read_score(path)?)?;
-    let mut bank = SampleBank::new(rate, folder_of(path));
-    let program = Program::new(&score, &mut bank)?;
+    render_score(&score, &folder_of(path), bars, rate, out)
+}
+
+/// `folder` is where its samples are.
+pub fn render_score(
+    score: &Score,
+    folder: &Path,
+    bars: u32,
+    rate: u32,
+    out: &Path,
+) -> Result<(), String> {
+    let mut bank = SampleBank::new(rate, folder);
+    let program = Program::new(score, &mut bank)?;
     let steps = u64::from(bars) * u64::from(program.steps_per_bar);
     let mut frames = program.step_length(rate).frames(steps);
     if frames > MAX_FRAMES {
