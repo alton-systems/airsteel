@@ -72,6 +72,8 @@ and `test` in here too.
 
 ## Solo, mute and volume
 
+![The kick alone, playing](screenshots/solo.png)
+
 - **Solo and mute are how one listens, and not the music.** They act at once, in
   10 ms, without waiting for the bar. They are never in the text, in the
   history, in a version or in a render. `S` and `M` are beside each `(track
@@ -259,6 +261,10 @@ Measured as in 0005, on the same laptop (1920x1080 at 144 Hz, i3, X11), with
   In the table it draws at every refresh, and that takes 40 to 50%.
 - Memory (PSS): about 100 MB, without the engine; the spike had 112.
 - Start: about 120 ms, with its files already in memory.
+- With the buttons of solo and mute beside the code: 1.7 to 2.0 ms of work a frame,
+  and 1.6 to 1.9 in the build before, one run each. None was late, and CPU while
+  playing was 5.0 and 4.8%. The second round is left out: the screen went off.
+  Nothing was soloed, so the blinking, two frames a second, isn't in it.
 - **The history costs nothing that shows.** The same build without it and with
   it, two runs each, one after the other: dragging, painting and typing took as
   long, 1.6 to 1.8 ms of work a frame, and at most 0.1% was late. A key took 6.0
