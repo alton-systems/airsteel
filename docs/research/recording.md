@@ -27,7 +27,7 @@ it wasn't plugged in.
 | Ardour | [two bars](https://github.com/Ardour/ardour/blob/master/libs/ardour/session_transport.cc) from the start of a bar, or one and what is missing | a setting, in seconds | skips the first frames, by the delay in and out: ["existing material"](https://github.com/Ardour/ardour/blob/master/libs/ardour/disk_writer.cc) | [tones through a cable](https://manual.ardour.org/synchronization/latency-and-latency-compensation/), and their phase |
 | Audacity | none found | [5 s of what is there](https://manual.audacityteam.org/man/punch_and_roll_record.html), then a crossfade of 10 ms | [moves the take back](https://support.audacityteam.org/troubleshooting/solving-recording-problems/latency-compensation) by one number, when it ends | by eye: a click track is recorded, and the distance typed in |
 | LMMS | none found | none found | none: its [recorder](https://github.com/LMMS/lmms/blob/master/src/core/SampleRecordHandle.cpp) keeps what arrives, as it arrives | none. Recording is still an [open pull request](https://github.com/LMMS/lmms/pull/7786) |
-| Zrythm | not in its [manual](https://manual.zrythm.org/en/playback-and-recording/recording.html) | not there either | not told | not told. Each recording is a new take, and the last may be muted |
+| Zrythm | not in its manual's [page on it](https://manual.zrythm.org/en/playback-and-recording/recording.html) | not there either | not told | not told. Each recording is a new take, and the last may be muted |
 
 What we take from them, as ideas:
 
@@ -124,5 +124,5 @@ An Intel Core i7-13620H, PipeWire 1.6.12, cpal 0.18.2, at 48 kHz, with throwaway
 programs that aren't in the repository. The output went by ALSA, as the engine's
 does, to a null sink of PipeWire, and its monitor was the input. For the delay, an
 impulse each half second, over 3 s, with both streams opened anew each time. For
-lost frames, a ramp, so that each frame says which one it is, with 16 busy threads
-on 16 cores.
+lost frames, a ramp, so that each frame says which one it is, with 16 busy threads,
+as many as the processor runs at once.

@@ -22,7 +22,11 @@ src/link.rs       # the queues, and the audio callback
 src/device.rs     # cpal
 src/realtime.rs   # real-time priority for the audio thread
 src/pipewire.rs   # what we ask of PipeWire, and the sound card's rate
-src/protocol.rs, serve.rs, play.rs, render.rs, main.rs   # the interface
+src/input.rs      # the inputs, through cpal's PulseAudio side
+src/timeline.rs   # when a stream's frames were at the device
+src/recorder.rs   # from an input to a file that starts on a bar
+src/latency.rs    # measuring the way there and back, and keeping it
+src/protocol.rs, serve.rs, play.rs, record.rs, render.rs, main.rs   # the interface
 front/            # the crate `airsteel`: .airs scores, in Ashilla, to what the engine plays
 history/          # the crate `airsteel-history`: undo that outlives a crash, and a version at each save
 studio/           # the studio, a window for a score, in GPUI; a workspace of its own
@@ -32,7 +36,8 @@ tools/transcribe/ # a voice recording to a score; Python, apart from the engine
 ## Real-time rules
 
 Whatever `Callback::fill` reaches (`link`, `engine`, `sequencer`,
-`clock`, `voice`), and the closures in `device.rs`:
+`clock`, `voice`), `recorder::Ears`, and the closures in `device.rs` and
+`input.rs`:
 
 - Never allocates or frees, locks, or does I/O. No `println!`, no
   `format!`, no dropping a `Box` or the last `Arc`. A program it is done
@@ -52,7 +57,8 @@ Whatever `Callback::fill` reaches (`link`, `engine`, `sequencer`,
 - Before each commit: `cargo fmt --all`, `cargo clippy --workspace --all-targets
   -- -D warnings`, `cargo test --workspace`. With a new dependency, `cargo deny
   --workspace check` too.
-  After a change to the callback or the device, `tests/soak.rs` by hand.
+  After a change to the callback or the device, `tests/soak.rs` by hand, and
+  `tests/record_soak.rs` after one to recording.
   For `tools/transcribe/`, its own tests (its `README.md`). For `studio/`, the
   same `cargo` commands inside it: it isn't in this workspace.
 - `studio/`'s tests never open a window. To try the real one with keys and a
