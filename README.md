@@ -53,12 +53,15 @@ on. Ctrl+C stops.
 | `serve` | speaks JSON on stdin and stdout ([`docs/protocol.md`](docs/protocol.md)) |
 | `render score.toml --bars 4 -o out.wav` | writes a WAV file, with no audio device; always the same one |
 
-Those are the engine's. The front, `-p airsteel`, has two:
+Those are the engine's. The front, `-p airsteel`, has these:
 
 | Command | What it does |
 |---|---|
 | `play score.airs` | the same as above, for a score in Ashilla; TOML too |
 | `expand score.airs` | prints the plain score, with every function done |
+| `inputs` | lists what there is to record from, with numbers |
+| `record score.airs --input 1 --bars 4` | plays it and records over it, after a bar that counts in |
+| `latency --input 1` | measures how late a sound comes back, so that takes are in time |
 
 `--rate 44100` changes `render`'s sample rate. On exit `play` tells the
 latency the device reported.
@@ -68,6 +71,33 @@ they play, is in [`studio/`](studio/README.md).
 
 To write a score with your voice, humming a melody or beatboxing, there is a
 prototype in [`tools/transcribe/`](tools/transcribe/README.md).
+
+### Recording
+
+```sh
+cargo run --release -p airsteel -- inputs
+cargo run --release -p airsteel -- latency --input 1
+cargo run --release -p airsteel -- record song.airs --input 1 --bars 4
+```
+
+- **Measure once** for each input and output. Put the microphone against the
+  loudspeaker or the headphones, or a cable from an output to the input, with
+  nothing else sounding. The number is kept in `~/.config/airsteel/latency.toml`.
+  Measure again if takes sound late: a USB interface may change it when it is
+  plugged in again.
+- **A take starts on its bar**, the first or `--bar 5`, and its file starts there
+  too. One bar counts in: a click, or the score with `--count-in score`.
+- Without `--bars` it goes on until Ctrl+C, which keeps all there is.
+- **It is a new file each time**, in `gravacoes/` beside the score: `song-1.wav`,
+  `song-2.wav`. Or the one `-o` says, if it isn't there yet. Once it is done
+  it is read-only.
+- `--input` takes a number from the list, or `id:1`, which stays the same when
+  something else is plugged in; `id:1+2` is a stereo pair.
+
+It needs PipeWire (with `pipewire-pulse`) or PulseAudio. How it works, and what
+it was measured to do, is in
+[`docs/research/recording.md`](docs/research/recording.md) and
+[decision 7](docs/decisions/0007-recording.md).
 
 ### Latency
 
@@ -156,6 +186,9 @@ sudo gpasswd -a "$USER" realtime
 Then restart, since groups and limits are read at login. `ulimit -r` should
 no longer say 0. PipeWire may use the same permission for its own threads,
 which matters as much: the sound goes through them too.
+
+A take has a test of its own, on a cable that is only software: see
+`tests/record_soak.rs`.
 
 To see how it holds under load, a test plays in silence on the real device
 with every core busy, and counts the times the sound was late:
