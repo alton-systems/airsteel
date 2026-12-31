@@ -20,7 +20,22 @@ pub struct Error {
     pub message: String,
 }
 
+/// An empty pattern has no length, so it is a mistake. Its message has what to
+/// write instead, between these two.
+const EMPTY: &str = "an empty pattern: write \"";
+const FOR_REST: &str = "\" for a bar of rest";
+
+pub(crate) fn empty_pattern(rest: &str) -> String {
+    format!("{EMPTY}{rest}{FOR_REST}")
+}
+
 impl Error {
+    /// If it is an empty pattern, the bar of rest that it says to write. With a
+    /// column, the empty string is there.
+    pub fn bar_of_rest(&self) -> Option<&str> {
+        self.message.strip_prefix(EMPTY)?.strip_suffix(FOR_REST)
+    }
+
     /// The error, at a byte of the file, if it is known.
     pub fn at(self, source: &str, byte: Option<usize>) -> Self {
         let Some(byte) = byte else { return self };

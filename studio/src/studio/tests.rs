@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Receiver;
 
+use airsteel::Song;
 use airsteel_history::Who;
 use gpui::{Point, TestAppContext, VisualTestContext};
 use gpui_component::Root;
@@ -1707,4 +1708,104 @@ fn who_edits_the_verse_stays_in_it(cx: &mut TestAppContext) {
     hands.press("ctrl-enter");
     let load = asked.try_iter().find(|asked| asked["type"] == "load");
     assert_eq!(load.unwrap()["bar"], 5);
+}
+
+// ---- empty strings ----
+
+const EMPTY: &str = "an empty pattern: write \".:16\" for a bar of rest";
+
+#[gpui::test]
+fn a_click_in_an_empty_track_writes_its_bar(cx: &mut TestAppContext) {
+    let mut hands = Hands::without(TAMBORZAO, CONGAS, cx);
+    let mut ear = Ear::on(&mut hands);
+    hands.press("backspace");
+    let empty = TAMBORZAO.replace(CONGAS, "");
+    assert_eq!(hands.text(), empty);
+    // It is shown, around c4, and to the language it is a mistake.
+    assert_eq!(hands.shown(), ".:16");
+    let (low, high) = hands.in_view();
+    assert!((low..=high).contains(&60));
+    hands.press("ctrl-enter");
+    assert!(hands.says().starts_with("line 39, column 10"));
+    assert!(hands.says().ends_with(EMPTY), "{}", hands.says());
+    assert!(ear.of("load").is_empty());
+
+    hands.click(4, 62);
+    let one = TAMBORZAO.replace(CONGAS, ".:4 d4 .:11");
+    assert_eq!(hands.text(), one);
+    assert_eq!(hands.says(), "");
+    assert_eq!(ear.of("load").len(), 1);
+    // The cursor is on it, and the key takes it away again.
+    hands.press("delete");
+    assert_eq!(hands.text(), TAMBORZAO.replace(CONGAS, ".:16"));
+    hands.press("ctrl-z ctrl-z");
+    assert_eq!(hands.text(), empty, "the bar and its note are one undo");
+    hands.press("ctrl-shift-z");
+    assert_eq!(hands.text(), one);
+}
+
+#[gpui::test]
+fn a_stroke_in_an_empty_grid(cx: &mut TestAppContext) {
+    let beat = "X . . . . . X . . . X . . . . .";
+    let mut hands = Hands::without(TAMBORZAO, beat, cx);
+    hands.press("backspace");
+    let empty = hands.text();
+    let dots = [". "; 16].concat();
+    assert_eq!(hands.shown(), dots.trim());
+    // The right button has nothing to take away, and writes nothing.
+    let plain = Modifiers::default();
+    hands.stroke(&[(3, 0)], MouseButton::Right, plain);
+    assert_eq!(hands.text(), empty);
+    hands.stroke(&[(1, 0), (3, 0)], MouseButton::Left, plain);
+    let beat = ". x x x . . . . . . . . . . . .";
+    assert!(hands.text().contains(&format!("(steps \"{beat}\")")));
+    hands.press("ctrl-z");
+    assert_eq!(hands.text(), empty);
+}
+
+/// Two of them, and a click in the second: the first stays as it is, and what
+/// is still wrong is told.
+#[gpui::test]
+fn only_the_track_that_is_clicked_is_written(cx: &mut TestAppContext) {
+    let toms = "d3:4@80 d3:4@80 d3:4@105 a2:4@127";
+    let source = TAMBORZAO.replace(toms, "").replace(CONGAS, "  ");
+    let song = folder().join("a.airs");
+    std::fs::write(&song, &source).unwrap();
+    let mut hands = Hands::open(&song, cx);
+    hands.press("ctrl-r");
+    // From the moment that it opens.
+    assert!(hands.says().ends_with(EMPTY));
+    hands.show("congas");
+    assert_eq!(hands.shown(), ".:16");
+    hands.click(0, 60);
+    let after = "(pan -0.25)";
+    let (before, congas) = source.split_at(source.find(after).unwrap());
+    let congas = congas.replacen("(notes \"  \")", "(notes \"c4 .:15\")", 1);
+    assert_eq!(hands.text(), format!("{before}{congas}"));
+    assert!(hands.says().starts_with("line 27") && hands.says().ends_with(EMPTY));
+    // On a track with notes it is a mistake as any other.
+    hands.show("808");
+    let text = hands.text();
+    hands.click(5, 45);
+    assert_eq!(hands.text(), text);
+    assert!(hands.says().starts_with("line 27"));
+    hands.show("toms");
+    hands.click(0, 50);
+    assert!(hands.text().contains("(notes \"d3 .:15\")"));
+    assert_eq!(hands.says(), "");
+}
+
+/// Beside others in `bars`: a note of them is dragged where it is.
+#[gpui::test]
+fn an_empty_bar_among_others(cx: &mut TestAppContext) {
+    let source = TAMBORZAO.replace(&format!("\"{CONGAS}\""), "(bars \"\" \"c4 .:15\")");
+    let mut hands = Hands::without(&source, "c4 .:15", cx);
+    hands.show("congas");
+    assert_eq!(hands.shown(), ".:16 60 .:15");
+    let plain = Modifiers::default();
+    hands.stroke(&[(16, 60), (18, 62)], MouseButton::Left, plain);
+    assert_eq!(hands.text(), source.replace("c4 .:15", ".:2 d4 .:13"));
+    hands.click(1, 60);
+    let both = "(bars \".:1 c4 .:14\" \".:2 d4 .:13\")".replace(".:1 ", ". ");
+    assert!(hands.text().contains(&both), "{}", hands.text());
 }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use airsteel_engine::score::{DEFAULT_VELOCITY, MAX_BARS_PER_PATTERN};
 
-use crate::error::Wrong;
+use crate::error::{Wrong, empty_pattern};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Function {
@@ -380,7 +380,8 @@ impl Expansion<'_> {
             Kind::Notes => note_words(text),
         };
         if words.is_empty() {
-            return Err(self.wrong("an empty pattern", at.map(|at| at.start)));
+            let rest = Pattern::rest(self.kind, self.steps_per_bar).for_engine();
+            return Err(self.wrong(empty_pattern(&rest), at.map(|at| at.start)));
         }
         let longest = MAX_BARS_PER_PATTERN * self.steps_per_bar;
         let mut in_file = at.map(|at| Written {
