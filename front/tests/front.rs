@@ -146,6 +146,25 @@ fn the_command_prints_it() {
         said.contains("bad.airs: line 4, column 45, track \"snare\", bar 1: 3 steps, not 4"),
         "{said}"
     );
+
+    // A sample that isn't there is only known when it is loaded.
+    let track = "(track \"a\" (instrument \"sample\")\n  (file \"no-such.wav\") (steps \"x\"))";
+    std::fs::write(&bad, format!("(tempo 90) (steps-per-bar 1)\n{track}")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_airsteel"))
+        .args([
+            Path::new("render"),
+            &bad,
+            Path::new("--bars"),
+            Path::new("1"),
+        ])
+        .args([Path::new("-o"), &bad.with_extension("wav")])
+        .output()
+        .unwrap();
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        said.contains("line 3, column 9, track \"a\": `file`: sample ") && !out.status.success(),
+        "{said}"
+    );
 }
 
 #[test]
@@ -403,8 +422,8 @@ fn a_bar_of_the_wrong_length_is_told_by_track_and_bar() {
 /// The line and the column of the `¶` in a source, and the source without it.
 fn marked(source: &str) -> (String, usize, usize) {
     let before = source.split('¶').next().unwrap();
-    let line = before.lines().count();
-    let column = before.lines().last().unwrap().chars().count() + 1;
+    let line = before.split('\n').count();
+    let column = before.split('\n').next_back().unwrap().chars().count() + 1;
     (source.replacen('¶', "", 1), line, column)
 }
 
@@ -526,6 +545,66 @@ fn a_mistake_is_reported_where_it_was_written() {
         assert_eq!((e.line, e.column), (Some(line), Some(column)), "{e}");
         assert!(e.message.contains(says), "{e}");
     }
+    // What only the engine knows is wrong: at the value, or at the track if that
+    // was computed or isn't there. A setting is at its value or its form.
+    let score = |track: &str| format!("(tempo 120)\n(steps-per-bar 4)\n\n{track}");
+    for (source, says) in [
+        (
+            score("(track \"a\"\n  (instrument ¶\"synths\") (notes \"a1:4\"))"),
+            "`instrument`: unknown variant `synths`, expected one of",
+        ),
+        (
+            score("(track \"a\" (instrument \"hat\")\n  (steps \"x...\") (pan ¶7))"),
+            "`pan` must be",
+        ),
+        (
+            score("(track \"a\" (instrument \"hat\")\n  (steps \"x...\") (gain ¶\"loud\"))"),
+            "`gain`: invalid type: string",
+        ),
+        (
+            score("(track \"a\" (instrument \"synth\")\n  (notes \"a1:4\") (pitch-drop ¶61))"),
+            "`pitch-drop` must be",
+        ),
+        (
+            score("(track \"a\" (instrument \"synth\") (mono #t)\n  (notes ¶\"a1+c2:4\"))"),
+            "not chords",
+        ),
+        (
+            score("(list 1\n  ¶(track \"a\" (instrument \"hat\") (steps \"x...\") (pan (+ 3 4))))"),
+            "`pan` must be",
+        ),
+        (
+            score("(list 1\n  ¶(track \"a\" (steps \"x...\")))"),
+            "missing field `instrument`",
+        ),
+        (
+            score("(track \"a\" (instrument \"hat\") (steps \"x...\") (pam ¶0))"),
+            "`pam`",
+        ),
+        (
+            "\n(tempo ¶900)\n(steps-per-bar 4)".into(),
+            "`tempo` must be",
+        ),
+        (
+            "(steps-per-bar 4)\n  ¶(tempo (* 9 100))".into(),
+            "`tempo` must be",
+        ),
+        (
+            "(steps-per-bar 4) (tempo ¶\"fast\")".into(),
+            "`tempo`: invalid type",
+        ),
+        (
+            "(steps-per-bar 4) (tempo 90)\n(swing ¶20)".into(),
+            "`swing` must be",
+        ),
+        ("¶(steps-per-bar 4)".into(), "missing field `tempo`"),
+        ("¶(tempo 90)".into(), "needs (steps-per-bar 16)"),
+    ] {
+        let (source, line, column) = marked(&source);
+        let e = error(&source);
+        assert_eq!((e.line, e.column), (Some(line), Some(column)), "{e}");
+        assert!(e.message.contains(says), "{e}");
+    }
     // One that was computed: the line of its form.
     let e = error(&snare(4, "", "(string-append \"x.\" \"q.\")"));
     assert_eq!((e.line, e.column, e.bar), (Some(4), None, Some(1)), "{e}");
@@ -634,7 +713,7 @@ fn an_error_of_the_whole_score_has_the_names_of_here() {
         assert_eq!(e.line, Some(1));
     }
     let e = error("(tempo 120) (steps-per-bar 4) (beats-per-bar 17)");
-    assert!(e.message.contains("beats-per-bar must be between"), "{e}");
+    assert!(e.message.contains("`beats-per-bar` must be between"), "{e}");
 }
 
 // ---- what a score can't do ----

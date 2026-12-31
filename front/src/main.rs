@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use airsteel::Song;
+use airsteel_engine::play::Playable;
 use airsteel_engine::protocol::CountIn;
 use airsteel_engine::score::Score;
 use airsteel_engine::{device, pipewire, play, record, render};
@@ -87,7 +88,7 @@ fn main() -> ExitCode {
             force_quantum,
         }) => {
             prepare(options.buffer, force_quantum);
-            read(&score).and_then(|read| record::record(&read, &score, options))
+            record(&score, options)
         }
         Ok(Command::Latency {
             input,
@@ -123,11 +124,14 @@ fn prepare(buffer: Option<u32>, force_quantum: bool) {
     }
 }
 
-fn read(path: &Path) -> Result<Score, String> {
+fn record(path: &Path, options: record::Options) -> Result<(), String> {
+    let text = play::read_score(path)?;
     if is_toml(path) {
-        return Score::from_toml(&play::read_score(path)?);
+        let score = Score::from_toml(&text)?;
+        return record::record(&score, path, options).map_err(|e| score.place(&text, e));
     }
-    Song::read_file(path).map(|song| song.score().clone())
+    let song = Song::read(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    record::record(song.score(), path, options).map_err(|e| song.place(&text, e))
 }
 
 fn start(path: &Path, buffer: Option<u32>) -> Result<(), String> {
@@ -146,12 +150,14 @@ fn save(path: &Path, out: &Path, bars: Option<u32>) -> Result<(), String> {
             path.display()
         ));
     }
-    let song = Song::read_file(path)?;
+    let text = play::read_score(path)?;
+    let song = Song::read(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let whole = song.arrangement.as_ref().map(|song| song.bars());
     let bars = bars.or(whole);
     let bars = bars.ok_or("a score with no (song ...) never ends: say how much with --bars")?;
     let folder = play::folder_of(path);
     render::render_score(song.score(), &folder, bars, render::DEFAULT_RATE, out)
+        .map_err(|e| song.place(&text, e))
 }
 
 fn is_toml(path: &Path) -> bool {

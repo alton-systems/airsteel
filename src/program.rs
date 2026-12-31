@@ -52,13 +52,18 @@ impl Program {
         let tracks = score
             .tracks
             .iter()
-            .map(|track| {
+            .enumerate()
+            .map(|(i, track)| {
                 let sound = match &track.instrument {
                     Instrument::Synth(synth) => Sound::Synth(*synth),
                     Instrument::Kick => Sound::Kick,
                     Instrument::Snare => Sound::Snare,
                     Instrument::Hat => Sound::Hat,
-                    Instrument::Sample { file } => Sound::Sample(bank.load(file)?),
+                    Instrument::Sample { file } => {
+                        let sample = bank.load(file);
+                        let which = |e| format!("track {}: `file`: {e}", i + 1);
+                        Sound::Sample(sample.map_err(which)?)
+                    }
                 };
                 // Constant power: as loud wherever it is panned.
                 let angle = (track.pan + 1.0) * std::f32::consts::FRAC_PI_4;
