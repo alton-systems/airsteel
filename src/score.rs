@@ -6,7 +6,12 @@
 //! [`Score::from_json`] is valid: every limit is checked here, so the rest
 //! of the engine never meets a bad score.
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use toml::Spanned;
 
 pub const MAX_SCORE_BYTES: usize = 1024 * 1024;
 pub const MAX_TRACKS: usize = 64;
@@ -41,7 +46,7 @@ impl Tempo {
         // Written so that NaN, which TOML can spell, is refused too.
         if !(MIN_TEMPO..=MAX_TEMPO).contains(&bpm) {
             return Err(format!(
-                "tempo must be between {MIN_TEMPO} and {MAX_TEMPO} BPM, not {bpm}"
+                "`tempo` must be between {MIN_TEMPO} and {MAX_TEMPO} BPM, not {bpm}"
             ));
         }
         Ok(Self((bpm * 1000.0).round() as u32))
@@ -247,13 +252,120 @@ impl Score {
             return Err(format!("the score is over {MAX_SCORE_BYTES} bytes"));
         }
         let raw: RawScore = toml::from_str(text).map_err(|e| e.to_string().trim().to_owned())?;
-        raw.check()
+        raw.check().map_err(|e| place(text, e))
     }
 
-    pub fn from_json(value: serde_json::Value) -> Result<Self, String> {
-        let raw: RawScore = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    /// Its errors say which track, and which field: a value has no lines.
+    pub fn from_json(value: Value) -> Result<Self, String> {
+        let raw = RawScore::deserialize(&value).map_err(|e| misread(&value, &e))?;
         raw.check()
     }
+}
+
+/// How an error starts that is about a track, by its place from 0.
+fn label(track: usize, name: Option<&str>) -> String {
+    match name {
+        Some(name) => format!("track {} ({name}): ", track + 1),
+        None => format!("track {}: ", track + 1),
+    }
+}
+
+/// The track that an error is about, from 0, and what it says of it. `name` is
+/// what each is called.
+pub fn track_of<'a, 'b>(
+    error: &'a str,
+    name: impl Fn(usize) -> Option<&'b str>,
+) -> Option<(usize, &'a str)> {
+    let digits = error.strip_prefix("track ")?;
+    let digits = &digits[..digits.find(|c: char| !c.is_ascii_digit())?];
+    let track = digits.parse::<usize>().ok()?.checked_sub(1)?;
+    let rest = error
+        .strip_prefix(&label(track, name(track)))
+        .or_else(|| error.strip_prefix(&label(track, None)))?;
+    Some((track, rest))
+}
+
+/// Which of the fields that were `given` an error is about: the one that it
+/// names first, between backticks, or the pattern if it names none.
+pub fn field_of<'a>(error: &str, given: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let in_pattern = error.starts_with(['"', '\'']);
+    let named = error.split('`').nth(1).filter(|name| *name != "~");
+    given.into_iter().find(|field| match named {
+        Some(name) if !in_pattern => *field == name,
+        _ => matches!(*field, "steps" | "notes"),
+    })
+}
+
+/// The line of a byte of a file, and the character in it, both from 1.
+pub fn position(source: &str, byte: usize) -> (usize, usize) {
+    let before = &source[..byte];
+    let line = before.rfind('\n').map_or(0, |end| end + 1);
+    (
+        before.matches('\n').count() + 1,
+        before[line..].chars().count() + 1,
+    )
+}
+
+/// An error in what was read from TOML, with its place in the file. One that
+/// isn't about the score stays as it is.
+pub fn place(text: &str, error: String) -> String {
+    type Fields = BTreeMap<String, Spanned<toml::Value>>;
+    #[derive(Deserialize)]
+    struct Places {
+        #[serde(default, rename = "track")]
+        tracks: Vec<Spanned<Fields>>,
+    }
+    fn of(fields: &Fields, error: &str) -> Option<usize> {
+        let field = field_of(error, fields.keys().map(String::as_str))?;
+        Some(fields[field].span().start)
+    }
+    let find = || {
+        let tracks = toml::from_str::<Places>(text).ok()?.tracks;
+        let name = |i: usize| tracks.get(i)?.get_ref().get("name")?.get_ref().as_str();
+        match track_of(&error, name) {
+            Some((i, error)) => {
+                let track = tracks.get(i)?;
+                of(track.get_ref(), error).or(Some(track.span().start))
+            }
+            None => of(&toml::from_str(text).ok()?, &error),
+        }
+    };
+    match find().map(|at| position(text, at)) {
+        Some((line, column)) => format!("line {line}, column {column}, {error}"),
+        None => error,
+    }
+}
+
+/// serde says what is wrong with a value, and not where it is: here each part
+/// is read again on its own, until one fails.
+fn misread(score: &Value, error: &serde_json::Error) -> String {
+    /// `sound` is one with nothing wrong, for a field to be read in.
+    fn field<T: DeserializeOwned>(object: &Value, sound: &Value) -> Option<String> {
+        object.as_object()?.iter().find_map(|(name, value)| {
+            let mut alone = sound.clone();
+            alone[name] = value.clone();
+            let error = T::deserialize(alone).err()?.to_string();
+            match error.contains(&format!("`{name}`")) {
+                true => Some(error),
+                false => Some(format!("`{name}`: {error}")),
+            }
+        })
+    }
+    let tracks = score.get("track").and_then(Value::as_array);
+    let in_track = tracks
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .find_map(|(i, track)| {
+            let error = RawTrack::deserialize(track).err()?;
+            let name = track.get("name").and_then(Value::as_str);
+            let error = field::<RawTrack>(track, &json!({ "instrument": "kick" }))
+                .unwrap_or_else(|| error.to_string());
+            Some(label(i, name) + &error)
+        });
+    in_track
+        .or_else(|| field::<RawScore>(score, &json!({ "tempo": 120, "steps_per_bar": 4 })))
+        .unwrap_or_else(|| error.to_string())
 }
 
 impl RawScore {
@@ -262,23 +374,23 @@ impl RawScore {
         let steps_per_bar = self.steps_per_bar;
         if !(1..=MAX_STEPS_PER_BAR).contains(&steps_per_bar) {
             return Err(format!(
-                "steps_per_bar must be between 1 and {MAX_STEPS_PER_BAR}, not {steps_per_bar}"
+                "`steps_per_bar` must be between 1 and {MAX_STEPS_PER_BAR}, not {steps_per_bar}"
             ));
         }
         let beats_per_bar = self.beats_per_bar.unwrap_or(4);
         if !(1..=MAX_BEATS_PER_BAR).contains(&beats_per_bar) {
             return Err(format!(
-                "beats_per_bar must be between 1 and {MAX_BEATS_PER_BAR}, not {beats_per_bar}"
+                "`beats_per_bar` must be between 1 and {MAX_BEATS_PER_BAR}, not {beats_per_bar}"
             ));
         }
         let swing = match self.swing {
             Some(percent) => Swing::from_percent(percent)?,
             None => Swing::STRAIGHT,
         };
-        if self.tracks.len() > MAX_TRACKS {
+        if let Some(track) = self.tracks.get(MAX_TRACKS) {
+            let label = label(MAX_TRACKS, track.name.as_deref());
             return Err(format!(
-                "{} tracks, but at most {MAX_TRACKS} fit",
-                self.tracks.len()
+                "{label}one `track` too many: at most {MAX_TRACKS} fit"
             ));
         }
         let names: Vec<Option<String>> = self.tracks.iter().map(|t| t.name.clone()).collect();
@@ -288,17 +400,16 @@ impl RawScore {
             .into_iter()
             .enumerate()
             .map(|(i, raw)| {
-                let label = match &raw.name {
-                    Some(name) => format!("track {} ({name})", i + 1),
-                    None => format!("track {}", i + 1),
-                };
+                let label = label(i, raw.name.as_deref());
                 let track = raw
                     .check(steps_per_bar, swing, i, &names)
-                    .map_err(|e| format!("{label}: {e}"))?;
+                    .map_err(|e| format!("{label}{e}"))?;
                 notes += track.notes.len();
                 match notes <= MAX_NOTES {
                     true => Ok(track),
-                    false => Err(format!("the score has over {MAX_NOTES} notes")),
+                    false => Err(format!(
+                        "{label}with it the score has over {MAX_NOTES} notes"
+                    )),
                 }
             })
             .collect::<Result<_, _>>()?;
@@ -454,7 +565,7 @@ impl RawTrack {
 fn find_other(name: &str, index: usize, names: &[Option<String>]) -> Result<usize, String> {
     let mut called = (0..names.len()).filter(|i| names[*i].as_deref() == Some(name));
     match (called.next(), called.next()) {
-        (Some(other), None) if other == index => Err("a track can't duck itself".into()),
+        (Some(other), None) if other == index => Err("`duck`: a track can't duck itself".into()),
         (Some(other), None) => Ok(other),
         (Some(_), Some(_)) => Err(format!("`duck`: two tracks are called {name:?}")),
         (None, _) => Err(format!("`duck`: no track is called {name:?}")),
@@ -810,6 +921,101 @@ mod tests {
         assert!(e.contains("`pan`"), "{e}");
         let e = error(&track("instrument = \"kick\"\nsteps = \"x...\"\npam = 0"));
         assert!(e.contains("pam"), "{e}");
+    }
+
+    /// By the field that is wrong, the pattern, or the track if it has neither.
+    #[test]
+    fn an_error_says_where_it_is() {
+        let start = "tempo = 120\nsteps_per_bar = 4\n";
+        let kick = "[[track]]\nname = \"a\"\ninstrument = \"kick\"\nsteps = \"x...\"\n";
+        for (text, says) in [
+            (
+                format!("\ntempo = ¶900\nsteps_per_bar = 4\n{kick}"),
+                "`tempo` must",
+            ),
+            (
+                format!("tempo = 120\nsteps_per_bar = ¶65\n{kick}"),
+                "`steps_per_bar`",
+            ),
+            (
+                format!("{start}{kick}{kick}pan = ¶7"),
+                "track 2 (a): `pan` must",
+            ),
+            (
+                format!("{start}{kick}wave = ¶\"saw\""),
+                "`wave` doesn't apply",
+            ),
+            (format!("{start}{kick}duck = ¶\"a\""), "itself"),
+            (
+                format!("{start}{kick}").replace("\"x...", "¶\"x.."),
+                "3 steps, not",
+            ),
+            (
+                format!("{start}{kick}").replace("\"x...", "¶\"x..q"),
+                "'q' at step 4",
+            ),
+            (
+                format!("{start}[[track]]\ninstrument = \"synth\"\nnotes = ¶\"36~ 38:3\""),
+                "track 1: `~` slides",
+            ),
+            (
+                format!("{start}¶[[track]]\ninstrument = \"hat\""),
+                "needs `steps`",
+            ),
+            (
+                format!("{start}{}¶{kick}", kick.repeat(64)),
+                "track 65 (a): one `track` too many",
+            ),
+            // toml's own.
+            (
+                format!("{start}{kick}").replace("\"kick", "¶\"kicks"),
+                "variant `kicks`",
+            ),
+        ] {
+            let (line, column) = position(&text, text.find('¶').unwrap());
+            let e = error(&text.replace('¶', ""));
+            assert!(e.contains(&format!("line {line}, column {column}")), "{e}");
+            assert!(e.contains(says), "{e}");
+        }
+        let other = "out.wav: no such folder".to_owned();
+        assert_eq!(place(&format!("{start}{kick}"), other.clone()), other);
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_kind_is_told_by_its_track_and_field() {
+        let error = |name: &str, value: Value, in_track: bool| {
+            let good = json!({ "name": "b", "instrument": "synth", "notes": "36:4" });
+            let mut score = json!({ "tempo": 120, "steps_per_bar": 4, "track": [good, good] });
+            match in_track {
+                true => score["track"][1][name] = value,
+                false => score[name] = value,
+            }
+            Score::from_json(score).unwrap_err()
+        };
+        for (name, value, says) in [
+            (
+                "instrument",
+                json!("synths"),
+                "`instrument`: unknown variant `synths`",
+            ),
+            ("wave", json!("sinus"), "`wave`: unknown variant `sinus`"),
+            ("gain", json!("loud"), "`gain`: invalid type: string"),
+            ("pam", json!(0), "unknown field `pam`"),
+        ] {
+            let e = error(name, value, true);
+            assert!(e.starts_with(&format!("track 2 (b): {says}")), "{e}");
+        }
+        let e = error("tempo", json!("fast"), false);
+        assert!(e.starts_with("`tempo`: invalid type: string"), "{e}");
+        let e = error("instrument", Value::Null, true);
+        assert!(e.starts_with("track 2 (b): `instrument`"), "{e}");
+        let e = Score::from_json(json!({ "steps_per_bar": 4 })).unwrap_err();
+        assert!(e.contains("missing field `tempo`"), "{e}");
+        let e = Score::from_json(json!({ "tempo": 120, "steps_per_bar": 4, "track": [{}] }));
+        assert!(
+            e.unwrap_err()
+                .starts_with("track 1: missing field `instrument`")
+        );
     }
 
     #[test]

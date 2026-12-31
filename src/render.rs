@@ -8,7 +8,7 @@ use crate::engine::{Engine, Happening};
 use crate::play::{folder_of, read_score};
 use crate::program::Program;
 use crate::sample::SampleBank;
-use crate::score::Score;
+use crate::score::{Score, place};
 
 pub const DEFAULT_RATE: u32 = 48_000;
 
@@ -16,8 +16,9 @@ pub const DEFAULT_RATE: u32 = 48_000;
 const MAX_FRAMES: u64 = (u32::MAX as u64 - 1024) / 8;
 
 pub fn render(path: &Path, bars: u32, rate: u32, out: &Path) -> Result<(), String> {
-    let score = Score::from_toml(&read_score(path)?)?;
-    render_score(&score, &folder_of(path), bars, rate, out)
+    let text = read_score(path)?;
+    let score = Score::from_toml(&text)?;
+    render_score(&score, &folder_of(path), bars, rate, out).map_err(|e| place(&text, e))
 }
 
 /// `folder` is where its samples are.

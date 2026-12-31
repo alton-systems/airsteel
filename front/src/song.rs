@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use airsteel_engine::play::Playable;
-use airsteel_engine::score::{MAX_STEPS_PER_BAR, Score};
+use airsteel_engine::score::{MAX_STEPS_PER_BAR, Score, field_of, track_of};
 use ashilla::Data;
 use serde_json::{Map, json};
 
@@ -66,6 +66,7 @@ impl Song {
             made,
         } = evaluate(source)?;
         let mut taken: Vec<Field> = Vec::new();
+        let mut forms: Vec<Form> = Vec::new();
         let mut steps_per_bar = None;
         for (field, form) in settings {
             let field = Field::plain(field, &taken).map_err(|e| form.error(e))?;
@@ -73,10 +74,11 @@ impl Song {
                 steps_per_bar = Some(field.steps_per_bar().map_err(|e| form.error(e))?);
             }
             taken.push(field);
+            forms.push(form);
         }
-        let steps_per_bar = steps_per_bar.ok_or_else(|| Error {
-            message: "the score needs (steps-per-bar 16), or another number".into(),
-            ..Error::default()
+        let steps_per_bar = steps_per_bar.ok_or_else(|| {
+            let message = "the score needs (steps-per-bar 16), or another number";
+            missing(message.into(), source)
         })?;
         let mut words = Words::default();
         let mut tracks: Vec<Track> =
@@ -122,7 +124,8 @@ impl Song {
             None => None,
         };
         let score = Score::from_json(json(&taken, &tracks)).map_err(|message| {
-            let error = from_engine(&message, source, &tracks, steps_per_bar);
+            let error = in_track(&message, source, &tracks, steps_per_bar)
+                .unwrap_or_else(|| in_setting(&message, source, &taken, &forms));
             match &arrangement {
                 Some(arrangement) => arrangement.place_error(error, &tracks),
                 None => error,
@@ -166,6 +169,13 @@ impl Playable for Song {
         let (old, new) = (old.arrangement.as_ref()?, self.arrangement.as_ref()?);
         new.go_on(old, bar)
     }
+
+    fn place(&self, text: &str, error: String) -> String {
+        match in_track(&error, text, &self.tracks, self.steps_per_bar) {
+            Some(error) => error.to_string(),
+            None => error,
+        }
+    }
 }
 
 fn json(settings: &[Field], tracks: &[Track]) -> serde_json::Value {
@@ -204,7 +214,7 @@ fn to_object(fields: &[Field]) -> Map<String, serde_json::Value> {
 
 /// The same rule, the other way. In the file a field never has a `_`, so a
 /// name that has one, and isn't in the file, is a field of the engine's.
-fn from_engine(message: &str, source: &str, tracks: &[Track], steps_per_bar: u32) -> Error {
+fn translated(message: &str, source: &str) -> String {
     let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut translated = String::new();
     let mut rest = message;
@@ -219,33 +229,66 @@ fn from_engine(message: &str, source: &str, tracks: &[Track], steps_per_bar: u32
         translated += &after[..end];
         rest = &after[end..];
     }
-    // `track 2 (hat): ` is how it says which.
-    let which = translated.strip_prefix("track ").and_then(|rest| {
-        let (number, _) = rest.split_once(' ')?;
-        let track = tracks.get(number.parse::<usize>().ok()?.checked_sub(1)?)?;
-        let label = format!("track {number} ({}): ", track.name);
-        Some((track, translated.strip_prefix(&label)?.to_owned()))
-    });
-    match which {
-        Some((track, message)) => match track.wrong_word(&message) {
-            Some((word, what)) => Error {
-                track: Some(track.name.clone()),
-                bar: Some(word.step / steps_per_bar + 1),
-                ..track
-                    .form
-                    .error(format!("{:?}{what}", word.text()))
-                    .at(source, word.origin.start())
-            },
-            None => Error {
-                track: Some(track.name.clone()),
-                ..track.form.error(message)
-            },
+    translated
+}
+
+/// An error of the engine's in a track, in the words of here and where it is
+/// in the file. `None` if it isn't about one.
+fn in_track(message: &str, source: &str, tracks: &[Track], steps_per_bar: u32) -> Option<Error> {
+    let name = |i: usize| Some(tracks.get(i)?.name.as_str());
+    let (i, message) = track_of(message, name)?;
+    let track = tracks.get(i)?;
+    let message = translated(message, source);
+    let error = match track.wrong_word(&message) {
+        Some((word, what)) => Error {
+            bar: Some(word.step / steps_per_bar + 1),
+            ..track
+                .form
+                .error(format!("{:?}{what}", word.text()))
+                .at(source, word.origin.start())
         },
-        None => Error {
-            message: translated,
-            ..Error::default()
-        },
+        None => {
+            // At its value; or at the track, if that was computed or isn't there.
+            let value = wrong_field(&message, &track.fields).and_then(|field| field.at.clone());
+            let at = value.or(track.at.clone()).unwrap_or(track.form.at.clone());
+            track.form.error(message).at(source, Some(at.start))
+        }
+    };
+    Some(Error {
+        track: Some(track.name.clone()),
+        ..error
+    })
+}
+
+/// The same for a setting, which its form made. What isn't there at all is
+/// missing from the start of the file.
+fn in_setting(message: &str, source: &str, settings: &[Field], forms: &[Form]) -> Error {
+    let message = translated(message, source);
+    let wrong = wrong_field(&message, settings);
+    let found = settings
+        .iter()
+        .zip(forms)
+        .find(|(field, _)| wrong.is_some_and(|wrong| wrong.name == field.name));
+    match found {
+        Some((field, form)) => {
+            let at = field.at.as_ref().unwrap_or(&form.at).start;
+            form.error(message).at(source, Some(at))
+        }
+        None => missing(message, source),
     }
+}
+
+fn missing(message: String, source: &str) -> Error {
+    Error {
+        message,
+        ..Error::default()
+    }
+    .at(source, Some(0))
+}
+
+fn wrong_field<'a>(message: &str, fields: &'a [Field]) -> Option<&'a Field> {
+    let name = field_of(message, fields.iter().map(|field| field.name.as_str()))?;
+    fields.iter().find(|field| field.name == name)
 }
 
 impl Track {

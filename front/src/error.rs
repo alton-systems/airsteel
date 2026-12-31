@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::fmt;
 
+pub use airsteel_engine::score::position;
+
 /// What is wrong with a score, and where.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Error {
     /// The line of what is wrong, from 1, or the one its form starts on.
     pub line: Option<usize>,
     /// The character of the line, from 1, if what is wrong was found in the
-    /// file: a word, a string or a number.
+    /// file: a word, a string or a number, or the form it is missing from.
     pub column: Option<usize>,
     /// How the form begins, for one that isn't a track.
     pub form: Option<Box<str>>,
@@ -46,16 +48,6 @@ impl Error {
             ..self
         }
     }
-}
-
-/// The line of a byte of the file, and the character in it, both from 1.
-pub fn position(source: &str, byte: usize) -> (usize, usize) {
-    let before = &source[..byte];
-    let line = before.rfind('\n').map_or(0, |end| end + 1);
-    (
-        before.matches('\n').count() + 1,
-        before[line..].chars().count() + 1,
-    )
 }
 
 /// What is wrong with a part of a track or a setting, before it is known

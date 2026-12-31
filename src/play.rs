@@ -15,7 +15,7 @@ use crate::device;
 use crate::link::Step;
 use crate::program::Program;
 use crate::sample::SampleBank;
-use crate::score::{MAX_SCORE_BYTES, Score};
+use crate::score::{self, MAX_SCORE_BYTES, Score};
 use crate::serve::fade_out;
 
 pub fn play(path: &Path, buffer: Option<u32>) -> Result<(), String> {
@@ -31,6 +31,10 @@ pub trait Playable {
     fn go_on(&self, _old: &Self, _bar: u64) -> Option<u64> {
         None
     }
+
+    /// An error of the engine's in this score, which was read from `text`, with
+    /// its line and column. One about something else stays as it is.
+    fn place(&self, text: &str, error: String) -> String;
 }
 
 /// The scores that were given to play.
@@ -77,6 +81,10 @@ impl Playable for Score {
     fn score(&self) -> &Score {
         self
     }
+
+    fn place(&self, text: &str, error: String) -> String {
+        score::place(text, error)
+    }
 }
 
 /// The same, for a score written in some other way: `read` makes one of the
@@ -98,7 +106,9 @@ pub fn play_as<P: Playable>(
 
     let (mut output, mut controller) = device::open(buffer)?;
     let mut bank = SampleBank::new(output.sample_rate, folder_of(path));
-    let mut program = Program::new(score.score(), &mut bank)?;
+    let place = |score: &P, text: &str, e| format!("{}: {}", path.display(), score.place(text, e));
+    let mut program =
+        Program::new(score.score(), &mut bank).map_err(|e| place(&score, &text, e))?;
     let mut given = Given::default();
     given.give(score, &mut program);
     controller.load(program).map_err(|e| e.to_string())?;
@@ -115,7 +125,8 @@ pub fn play_as<P: Playable>(
                 }
                 text = new;
                 let score = read(&text)?;
-                let mut program = Program::new(score.score(), &mut bank)?;
+                let mut program =
+                    Program::new(score.score(), &mut bank).map_err(|e| place(&score, &text, e))?;
                 given.give(score, &mut program);
                 controller.load(program).map_err(|e| e.to_string())?;
                 Ok(true)
@@ -252,6 +263,10 @@ mod tests {
     impl Playable for Asks {
         fn score(&self) -> &Score {
             &self.0
+        }
+
+        fn place(&self, _: &str, error: String) -> String {
+            error
         }
 
         fn go_on(&self, old: &Self, bar: u64) -> Option<u64> {
