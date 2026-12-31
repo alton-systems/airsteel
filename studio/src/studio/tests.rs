@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::Receiver;
 
 use airsteel_history::Who;
-use gpui::{Modifiers, Point, TestAppContext, VisualTestContext};
+use gpui::{Point, TestAppContext, VisualTestContext};
 use gpui_component::Root;
 use serde_json::Value;
 
@@ -125,8 +125,18 @@ impl<'a> Hands<'a> {
     }
 
     fn press(&mut self, keys: &str) {
-        self.cx.simulate_keystrokes(keys);
+        for key in keys.split(' ') {
+            self.cx.simulate_keystrokes(key);
+            self.let_go(key);
+        }
         self.cx.run_until_parked();
+    }
+
+    /// The letter of a shortcut goes up, `alt` or `ctrl` being up already.
+    fn let_go(&mut self, keys: &str) {
+        let mut keystroke = Keystroke::parse_with_os(keys, gpui::OperatingSystem::Linux).unwrap();
+        keystroke.modifiers = Modifiers::default();
+        self.cx.simulate_event(KeyUpEvent { keystroke });
     }
 
     /// The middle of a step, and of a pitch in the roll.
@@ -1441,4 +1451,57 @@ fn a_gain_that_many_have_and_one_that_is_computed(cx: &mut TestAppContext) {
     hands.wheel(over, 1.0);
     assert_eq!(hands.text(), source.replace("0.7", "0.72"));
     assert!(hands.says().starts_with("the score computes that gain"));
+}
+
+// ---- the keys ----
+
+/// `alt` goes up before the letter, which the server then repeats as if it was
+/// typed: Gabriel had an `s` in his notes.
+#[gpui::test]
+fn no_shortcut_types_its_letter(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    let at = SOURCE.find("a2:4 .:4").unwrap() + 2;
+    let ours = keys();
+    let ours = ours.iter().map(|key| key.keystrokes()[0].inner().clone());
+    // And those of the editor itself.
+    let editors = ["ctrl-a", "ctrl-c", "ctrl-v", "ctrl-x", "ctrl-z", "ctrl-y"];
+    let editors = editors.map(|key| Keystroke::parse(key).unwrap());
+    let with = |key: &Keystroke| key.modifiers.control || key.modifiers.alt;
+    let all: Vec<_> = ours.chain(editors).filter(with).collect();
+    assert!(all.len() > 12);
+    for shortcut in all {
+        hands.cursor(at);
+        let shortcut = shortcut.unparse(gpui::OperatingSystem::Linux);
+        let letter = shortcut.rsplit('-').next().unwrap().to_owned();
+        hands.cx.simulate_keystrokes(&shortcut);
+        let text = hands.text();
+        for held in [letter.clone(), format!("shift-{letter}"), letter.clone()] {
+            hands.cx.simulate_keystrokes(&held);
+            assert_eq!(hands.text(), text, "{shortcut}, then {held}");
+        }
+        hands.let_go(&shortcut);
+        // Up, and pressed alone, it is a letter again.
+        hands.cursor(at);
+        hands.cx.simulate_keystrokes(&letter);
+        assert_ne!(hands.text(), text, "{letter} after {shortcut}");
+        hands.press("ctrl-z");
+    }
+}
+
+#[gpui::test]
+fn what_is_typed_after_a_shortcut_is_typed(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    hands.cursor(0);
+    // Another key went down, so the first is not repeated any more.
+    hands.cx.simulate_keystrokes("alt-s ; s");
+    assert_eq!(hands.text(), format!(";s{SOURCE}"));
+    // The arrows may go on, and the key that goes up elsewhere is forgotten.
+    hands.cx.simulate_keystrokes("ctrl-right right");
+    hands.cx.simulate_keystrokes("alt-m");
+    hands.cx.deactivate_window();
+    hands.cx.update(|window, _| window.activate_window());
+    hands.cx.run_until_parked();
+    hands.cursor(0);
+    hands.cx.simulate_keystrokes("m");
+    assert_eq!(hands.text(), format!("m;s{SOURCE}"));
 }
