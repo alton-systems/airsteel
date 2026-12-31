@@ -5,6 +5,7 @@
 
 mod engine;
 mod gesture;
+mod listen;
 #[cfg(feature = "measure")]
 mod measure;
 mod notes;

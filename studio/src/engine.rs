@@ -74,8 +74,20 @@ impl Engine {
         (Self { requests }, asked)
     }
 
-    pub fn load(&self, id: u64, score: Value) {
-        self.request(json!({"v": VERSION, "type": "load", "id": id, "score": score}));
+    /// The tracks in `mute` start silent.
+    pub fn load(&self, id: u64, score: Value, mute: &[usize]) {
+        let load = json!({"v": VERSION, "type": "load", "id": id, "mute": mute, "score": score});
+        self.request(load);
+    }
+
+    /// At once: only these tracks of that score are silent.
+    pub fn mute(&self, id: u64, tracks: &[usize]) {
+        self.request(json!({"v": VERSION, "type": "mute", "id": id, "tracks": tracks}));
+    }
+
+    /// At once too.
+    pub fn gain(&self, id: u64, track: usize, gain: f64) {
+        self.request(json!({"v": VERSION, "type": "gain", "id": id, "track": track, "gain": gain}));
     }
 
     pub fn play(&self) {

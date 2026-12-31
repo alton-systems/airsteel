@@ -32,6 +32,35 @@ impl Edit {
     }
 }
 
+/// Which track it is, for as long as it is called that: its name, and how many
+/// before it have the same one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Key {
+    pub name: String,
+    pub nth: usize,
+}
+
+/// Where the parts of a track are now.
+#[derive(Clone, Default)]
+struct Parts {
+    /// Its own `(track ...)`.
+    written: Option<Range<usize>>,
+    instrument: Option<Range<usize>>,
+    gain: Gain,
+}
+
+/// Where a track says how loud it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Gain {
+    At(Range<usize>),
+    /// It doesn't. A `(gain ...)` would go after this, which is where the
+    /// value of its instrument ends.
+    #[default]
+    Unsaid,
+    /// It is computed, or its place was cut through.
+    Nowhere,
+}
+
 /// A score that was read, and where its words are now: the text goes on
 /// changing while it plays.
 #[derive(Clone)]
@@ -41,6 +70,7 @@ pub struct Read {
     words: HashMap<Range<usize>, Range<usize>>,
     /// Of each track, the form that made it.
     forms: Vec<Option<Range<usize>>>,
+    parts: Vec<Parts>,
 }
 
 /// A word that plays now.
@@ -68,6 +98,7 @@ impl Read {
         Self {
             words: places.map(|at| (at.clone(), at)).collect(),
             forms: song.tracks.iter().map(|track| Some(track.at())).collect(),
+            parts: song.tracks.iter().map(Parts::of).collect(),
             song: Arc::new(song),
         }
     }
@@ -81,6 +112,66 @@ impl Read {
         for form in &mut self.forms {
             *form = form.as_ref().and_then(|form| edit.follow(form));
         }
+        let follow = |at: &mut Option<Range<usize>>| {
+            *at = at.as_ref().and_then(|at| edit.follow(at));
+        };
+        for Parts {
+            written,
+            instrument,
+            gain,
+        } in &mut self.parts
+        {
+            follow(written);
+            follow(instrument);
+            if let Gain::At(at) = gain {
+                *gain = edit.follow(at).map_or(Gain::Nowhere, Gain::At);
+            }
+        }
+    }
+
+    /// Of each track.
+    pub fn keys(&self) -> Vec<Key> {
+        let mut keys: Vec<Key> = Vec::new();
+        for track in &self.song.tracks {
+            let nth = keys.iter().filter(|key| key.name == track.name).count();
+            let name = track.name.clone();
+            keys.push(Key { name, nth });
+        }
+        keys
+    }
+
+    /// Where the track's own `(track ...)` is.
+    pub fn written(&self, track: usize) -> Option<&Range<usize>> {
+        self.parts.get(track)?.written.as_ref()
+    }
+
+    pub fn instrument(&self, track: usize) -> Option<&Range<usize>> {
+        self.parts.get(track)?.instrument.as_ref()
+    }
+
+    pub fn gain(&self, track: usize) -> Option<&Gain> {
+        Some(&self.parts.get(track)?.gain)
+    }
+
+    /// The one track that a `(track ...)` made, if it made only one.
+    fn made_at(&self, at: &Range<usize>) -> Option<usize> {
+        let here = |track: &usize| self.written(*track) == Some(at);
+        let mut tracks = (0..self.parts.len()).filter(here);
+        tracks.next().filter(|_| tracks.next().is_none())
+    }
+
+    /// What the tracks that are in this score, and in a later one at the same
+    /// place, are called now, if that is something else.
+    pub fn renamed(&self, later: &Self) -> Vec<(Key, Key)> {
+        let new = later.keys();
+        let old = self.keys().into_iter().enumerate();
+        old.filter_map(|(track, key)| {
+            let at = self.written(track)?;
+            self.made_at(at)?;
+            let now = new[later.made_at(at)?].clone();
+            (now != key).then_some((key, now))
+        })
+        .collect()
     }
 
     pub fn pattern(&self, track: usize) -> Option<&Pattern> {
@@ -95,6 +186,24 @@ impl Read {
     /// computed never was.
     pub fn place(&self, word: &Word) -> Option<Range<usize>> {
         self.words.get(word.origin.at.as_ref()?).cloned()
+    }
+
+    /// The tracks at a place of the text: of the smallest `(track ...)` there,
+    /// or else of a form that makes tracks.
+    pub fn tracks_at(&self, at: usize) -> Vec<usize> {
+        let of = |places: Vec<Option<&Range<usize>>>| -> Vec<usize> {
+            let here = places.iter().flatten().filter(|p| p.contains(&at));
+            let Some(place) = here.min_by_key(|place| place.len()) else {
+                return Vec::new();
+            };
+            let same = |track: &usize| places[*track] == Some(*place);
+            (0..places.len()).filter(same).collect()
+        };
+        let written = of(self.parts.iter().map(|p| p.written.as_ref()).collect());
+        match written.is_empty() {
+            true => of(self.forms.iter().map(Option::as_ref).collect()),
+            false => written,
+        }
     }
 
     /// The step of a bar, both from 1, counted from the start of play.
@@ -137,13 +246,25 @@ impl Read {
         word(|at, cursor| at.contains(&cursor))
             .or_else(|| word(|at, cursor| at.end == cursor))
             .or_else(|| {
-                let inside = |track: usize| {
-                    let form = self.forms[track].as_ref();
-                    form.is_some_and(|form| form.contains(&cursor))
-                };
-                let (track, _) = shown_first().find(|(track, _)| inside(*track))?;
+                let here = self.tracks_at(cursor);
+                let (track, _) = shown_first().find(|(track, _)| here.contains(track))?;
                 Some(Pointed { track, word: None })
             })
+    }
+}
+
+impl Parts {
+    fn of(track: &airsteel::Track) -> Self {
+        let field = |name| track.field(name).map(|field| field.at.clone());
+        Self {
+            written: track.written(),
+            instrument: field("instrument").flatten(),
+            gain: match field("gain") {
+                None => Gain::Unsaid,
+                Some(None) => Gain::Nowhere,
+                Some(Some(at)) => Gain::At(at),
+            },
+        }
     }
 }
 
@@ -292,6 +413,38 @@ mod tests {
         // On neither.
         assert_eq!(pointed(0, Some(1)), None);
         assert_eq!(pointed(SOURCE.len(), None), None);
+    }
+
+    #[test]
+    fn a_track_in_a_list_is_found_by_its_own_place() {
+        let source = r#"(tempo 120) (steps-per-bar 1)
+(list (track "a" (instrument "hat") (steps "x")) (track "a" (instrument "hat") (steps "x")))
+(define (two name) (track name (instrument "hat") (steps "x")))
+(list (two "b") (two "c"))"#;
+        let score = read(source);
+        let at = |what: &str| source.rfind(what).unwrap();
+        assert_eq!(score.tracks_at(at("(track \"a\"") + 3), [1]);
+        assert_eq!(score.tracks_at(at("(track name") + 3), [2, 3]);
+        assert_eq!(score.tracks_at(at("(two \"c\"")), [2, 3]);
+        assert!(score.tracks_at(0).is_empty());
+        let keys = score.keys();
+        assert_eq!((keys[1].name.as_str(), keys[1].nth), ("a", 1));
+
+        // The first is taken away, and the other called something else.
+        let first = source.find("(track \"a\"").unwrap();
+        let first = first..first + r#"(track "a" (instrument "hat") (steps "x"))"#.len();
+        let mut old = score.clone();
+        old.edit(&Edit {
+            at: first.clone(),
+            length: 0,
+        });
+        let mut text = source.to_owned();
+        text.replace_range(first, "");
+        let renamed = old.renamed(&read(&text));
+        assert_eq!(renamed, [(keys[1].clone(), keys[0].clone())]);
+        let text = text.replacen("\"a\"", "\"z\"", 1);
+        let renamed = old.renamed(&read(&text));
+        assert_eq!((renamed.len(), renamed[0].1.name.as_str()), (1, "z"));
     }
 
     #[test]
