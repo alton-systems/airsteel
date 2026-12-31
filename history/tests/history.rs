@@ -33,8 +33,8 @@ fn open(song: &PathBuf) -> (History, Found) {
 
 /// The versions' texts, the newest first, and who made them.
 fn versions(history: &History) -> Vec<(String, Who)> {
-    let versions = history.versions().unwrap();
-    let text = |version| history.version_text(version).unwrap();
+    let versions = history.versions()().unwrap();
+    let text = |version| history.version_text(version)().unwrap();
     versions.iter().map(|v| (text(v), v.who)).collect()
 }
 
@@ -44,7 +44,7 @@ fn looking_at_a_song_writes_nothing() {
     fs::write(&song, "a").unwrap();
     let (history, found) = open(&song);
     assert_eq!(found, Found::Same);
-    assert!(history.versions().unwrap().is_empty());
+    assert!(history.versions()().unwrap().is_empty());
     drop(history);
     assert!(!song.with_file_name(".airsteel").exists());
 }
@@ -165,7 +165,7 @@ fn a_version_at_each_save_grouped_by_session() {
     history.act("c");
     save(&mut history, &song);
 
-    let list = history.versions().unwrap();
+    let list = history.versions()().unwrap();
     let texts = versions(&history).into_iter().map(|(text, _)| text);
     // Saving the same text again isn't another version.
     assert_eq!(texts.collect::<Vec<_>>(), ["c", "a", "b", "a"]);
@@ -232,7 +232,7 @@ fn with_nowhere_to_write_everything_works_and_is_written_when_it_can_be() {
     history.act("a");
     save(&mut history, &song);
     history.act("ab");
-    let _ = history.versions();
+    let _ = history.versions()();
     assert!(history.trouble().is_some());
     history.undo().unwrap();
     history.redo().unwrap();
@@ -260,9 +260,9 @@ fn a_song_open_twice_is_written_by_the_first() {
     // Neither has a folder yet.
     let (mut early, _) = open(&song);
     first.act("first");
-    let _ = first.versions();
+    let _ = first.versions()();
     early.act("early");
-    let _ = early.versions();
+    let _ = early.versions()();
     assert!(early.trouble().is_some());
 
     let (mut late, _) = History::open(&song, "");
@@ -284,11 +284,11 @@ fn deleted_while_open_it_says_so_and_goes_on() {
     let (mut history, _) = open(&song);
     history.act("a");
     save(&mut history, &song);
-    let _ = history.versions();
+    let _ = history.versions()();
     fs::remove_dir_all(song.with_file_name(".airsteel")).unwrap();
     history.act("ab");
     save(&mut history, &song);
-    let _ = history.versions();
+    let _ = history.versions()();
     assert!(history.trouble().is_some());
     assert_eq!(history.undo().unwrap().removed, "b");
 }

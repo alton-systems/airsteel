@@ -101,12 +101,12 @@ fn killed_at_any_moment() {
         }
 
         // What is in the file is the last version.
-        let versions = history.versions().unwrap();
+        let versions = history.versions()().unwrap();
         assert_eq!(history.trouble(), None, "round {round}");
         assert!(versions.len() >= saves);
         saves = versions.len();
         if let Some(last) = versions.first() {
-            assert_eq!(history.version_text(last).unwrap(), on_disk);
+            assert_eq!(history.version_text(last)().unwrap(), on_disk);
         }
         // And everything undoes, and is done again.
         while history.undo().is_some() {}

@@ -219,18 +219,26 @@ impl History {
         trouble.clone()
     }
 
-    /// The song's versions, the newest first. It reads the disk.
-    pub fn versions(&self) -> io::Result<Vec<Version>> {
-        // One made a moment ago should be in the list.
+    /// What gives the song's versions, the newest first, with those that were
+    /// saved before this call. It reads the disk, and may wait for it: call it
+    /// away from the window's thread.
+    pub fn versions(&self) -> impl FnOnce() -> io::Result<Vec<Version>> + Send + use<> {
         let (written, wait) = mpsc::channel();
         self.send(Job::Tell(written));
-        let _ = wait.recv_timeout(PATIENCE);
-        versions::list(&self.repository())
+        let repository = self.repository();
+        move || {
+            let _ = wait.recv_timeout(PATIENCE);
+            versions::list(&repository)
+        }
     }
 
-    /// The text of a version.
-    pub fn version_text(&self, version: &Version) -> io::Result<String> {
-        versions::text(&self.repository(), &version.id)
+    /// What gives the text of a version. It reads the disk too.
+    pub fn version_text(
+        &self,
+        version: &Version,
+    ) -> impl FnOnce() -> io::Result<String> + Send + use<> {
+        let (repository, id) = (self.repository(), version.id.clone());
+        move || versions::text(&repository, &id)
     }
 
     fn repository(&self) -> PathBuf {
