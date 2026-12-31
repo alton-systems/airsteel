@@ -43,6 +43,9 @@ use log::Log;
 use undo::{Entry, Undo};
 use writer::{Job, Writer};
 
+/// What a program keeps about the song that isn't the song.
+const ASIDE: &str = "aside.json";
+
 /// How long closing a song, saving it, or listing its versions, waits for the disk.
 const PATIENCE: Duration = Duration::from_secs(2);
 
@@ -198,6 +201,18 @@ impl History {
         let change = self.undo.forward()?;
         self.put(&Entry::Redo);
         Some(change)
+    }
+
+    /// Keeps something about the song that isn't in it, such as what one was
+    /// listening to: it is in no version, and no undo changes it. `None` when
+    /// there is nothing to keep.
+    pub fn keep_aside(&self, text: Option<String>) {
+        self.send(Job::Aside(text));
+    }
+
+    /// What was kept so, as it was when the song was opened.
+    pub fn aside(&self) -> Option<String> {
+        fs::read_to_string(self.folder.join(ASIDE)).ok()
     }
 
     /// The text is about to be written to the song's file. The log has to have

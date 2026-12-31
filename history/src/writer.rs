@@ -2,6 +2,7 @@
 //! The thread that writes. A disk can take its time, or never answer: nobody
 //! waits for it.
 
+use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -26,6 +27,8 @@ pub(crate) enum Job {
     /// A version. It waits for the next `Write`: opening a song makes one, and
     /// that alone is no reason to make a folder.
     Version(New),
+    /// What to keep beside the history, or that there is nothing now.
+    Aside(Option<String>),
     Write,
     /// Say so when all before this is written, and is on the disk itself if
     /// `sync`.
@@ -42,6 +45,8 @@ pub(crate) struct Writer {
     versions: Option<Versions>,
     /// The versions still to be made, the oldest first.
     new: Vec<New>,
+    /// The same, for what is kept beside them.
+    aside: Option<Option<String>>,
     /// `None` until the song has a folder. The last field, to be let go of when
     /// nothing here can write any more.
     lock: Option<Lock>,
@@ -55,6 +60,7 @@ impl Writer {
             log,
             versions: None,
             new: Vec::new(),
+            aside: None,
             lock,
         }
     }
@@ -81,6 +87,11 @@ impl Writer {
                     waiting = true;
                 }
                 Ok(Job::Version(new)) => self.new.push(new),
+                Ok(Job::Aside(text)) => {
+                    // With no folder there is nothing to take away.
+                    waiting |= text.is_some() || self.lock.is_some();
+                    self.aside = Some(text);
+                }
                 Ok(Job::Write) => waiting = true,
                 Ok(Job::Tell { written, sync: now }) => {
                     tell = Some(written);
@@ -116,13 +127,33 @@ impl Writer {
             // Neither waits for the other to work again.
             let log = self.log.write();
             unsynced.get_or_insert_with(Instant::now);
-            self.make_versions().and(log)?;
+            let aside = self.write_aside();
+            self.make_versions().and(aside).and(log)?;
             *waiting = false;
         }
         if unsynced.is_some_and(|since| sync_now || since.elapsed() >= SYNC) {
             self.log.sync()?;
             *unsynced = None;
         }
+        Ok(())
+    }
+
+    fn write_aside(&mut self) -> io::Result<()> {
+        let path = self.folder.join(crate::ASIDE);
+        match &self.aside {
+            None => return Ok(()),
+            Some(Some(text)) => {
+                // Whole, or as it was.
+                let new = path.with_extension("new");
+                fs::write(&new, text)?;
+                fs::rename(new, path)?;
+            }
+            Some(None) => match fs::remove_file(path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            },
+        }
+        self.aside = None;
         Ok(())
     }
 

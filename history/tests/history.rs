@@ -345,3 +345,31 @@ fn closed_it_opens_again_at_once_while_programs_start() {
         drop(stop);
     });
 }
+
+#[test]
+fn what_is_kept_aside_is_in_no_version_and_no_undo() {
+    let song = song("aside");
+    let (history, _) = open(&song);
+    // Nothing to take away, and no folder for it.
+    history.keep_aside(None);
+    drop(history);
+    assert!(!song.with_file_name(".airsteel").exists());
+
+    let (mut history, _) = open(&song);
+    assert_eq!(history.aside(), None);
+    history.keep_aside(Some("one".into()));
+    history.act("a");
+    history.keep_aside(Some("two".into()));
+    save(&mut history, &song);
+    history.undo();
+    drop(history);
+    let (mut history, _) = open(&song);
+    assert_eq!(history.aside().as_deref(), Some("two"));
+    assert_eq!(history.text(), "");
+    assert_eq!(history.undo(), None);
+    assert_eq!(versions(&history)[0], ("a".to_owned(), Who::Person));
+    history.keep_aside(None);
+    drop(history);
+    let (history, _) = open(&song);
+    assert_eq!(history.aside(), None);
+}

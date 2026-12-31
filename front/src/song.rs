@@ -35,6 +35,7 @@ pub struct Track {
     /// all of the song.
     pub in_sections: bool,
     pub(crate) form: Form,
+    at: Option<Range<usize>>,
 }
 
 #[derive(Debug)]
@@ -42,6 +43,9 @@ pub struct Field {
     /// As in the file: `pitch-drop`.
     pub name: String,
     pub value: Value,
+    /// Its value's bytes in the file, if it wasn't computed. By a name, they
+    /// are where the name is defined.
+    pub at: Option<Range<usize>>,
 }
 
 #[derive(Debug)]
@@ -99,6 +103,7 @@ impl Song {
                         fields,
                         in_sections: false,
                         form: raw.form,
+                        at: raw.at,
                     })
                 })
                 .collect::<Result<_, Error>>()?;
@@ -252,11 +257,20 @@ impl Track {
     /// How its instrument is written. One that isn't known is the engine's to
     /// tell.
     pub(crate) fn kind(&self) -> Kind {
-        let instrument = self.fields.iter().find(|field| field.name == "instrument");
-        match instrument.map(|field| &field.value) {
+        match self.field("instrument").map(|field| &field.value) {
             Some(Value::Plain(Data::Str(name))) if name == "synth" => Kind::Notes,
             _ => Kind::Steps,
         }
+    }
+
+    /// The bytes of its own `(track ...)`: of one that many tracks came from,
+    /// if it is in a function.
+    pub fn written(&self) -> Option<Range<usize>> {
+        self.at.clone()
+    }
+
+    pub fn field(&self, name: &str) -> Option<&Field> {
+        self.fields.iter().find(|field| field.name == name)
     }
 
     /// Its `steps` or `notes`.
@@ -269,9 +283,8 @@ impl Track {
 
     /// It plays one note at a time: `(mono #t)`.
     pub fn is_mono(&self) -> bool {
-        let mono = self.fields.iter().find(|field| field.name == "mono");
         matches!(
-            mono,
+            self.field("mono"),
             Some(Field {
                 value: Value::Plain(Data::Bool(true)),
                 ..
@@ -315,17 +328,20 @@ impl Field {
             .ok_or_else(|| format!("`{}` takes a pattern, not {}", raw.name, shown(&value.data)))?;
         let pattern = Pattern::expand(source, &pattern, made, kind, steps_per_bar)?;
         Ok(Self {
-            name: raw.name,
             value: Value::Pattern(pattern),
+            at: value.at.clone(),
+            name: raw.name,
         })
     }
 
     fn plain(raw: RawField, before: &[Self]) -> Result<Self, String> {
-        let value = raw.only_value(before)?.data.clone();
+        let Found { data, at, .. } = raw.only_value(before)?;
+        let (value, at) = (data.clone(), at.clone());
         match value {
             Data::Int(_) | Data::Ratio(_) | Data::Bool(_) | Data::Str(_) => Ok(Self {
                 name: raw.name,
                 value: Value::Plain(value),
+                at,
             }),
             _ if raw.values[0].made.is_some() => {
                 Err(format!("`{}` doesn't take a pattern", raw.name))
@@ -375,12 +391,12 @@ impl RawField {
 /// The plain score: a good `.airs` file, with no function left in it.
 impl fmt::Display for Song {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for Field { name, value } in &self.settings {
+        for Field { name, value, .. } in &self.settings {
             writeln!(f, "({name} {})", printed(value, self.steps_per_bar, 0))?;
         }
         for track in &self.tracks {
             write!(f, "\n(track {}", Data::str(&track.name))?;
-            for Field { name, value } in &track.fields {
+            for Field { name, value, .. } in &track.fields {
                 if track.in_sections && matches!(value, Value::Pattern(_)) {
                     continue;
                 }
@@ -443,6 +459,27 @@ fn decimal(num: i64, den: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_track_and_its_fields_know_where_they_are() {
+        let source = r#"(tempo 120) (steps-per-bar 1) (define level 0.5)
+(list (track "a" (instrument "kick") (gain 0.7) (steps "x"))
+      (track "b" (instrument "hat") (gain level) (steps "x"))
+      (track "c" (instrument "hat") (gain (* 2 level)) (steps "x")))"#;
+        let song = Song::read(source).unwrap();
+        let written = |track: &Track| source[track.written().unwrap()].to_owned();
+        assert!(written(&song.tracks[1]).starts_with("(track \"b\""));
+        assert!(written(&song.tracks[1]).ends_with("(steps \"x\"))"));
+        let gain = |track: &Track| track.field("gain").unwrap().at.clone();
+        let places: Vec<_> = song.tracks.iter().map(gain).collect();
+        assert_eq!(&source[places[0].clone().unwrap()], "0.7");
+        // By its name, where it is defined; and computed, nowhere.
+        assert_eq!(
+            places[1].as_ref().unwrap().start,
+            source.find("0.5").unwrap()
+        );
+        assert_eq!(places[2], None);
+    }
 
     #[test]
     fn decimals_are_printed_where_they_end() {
