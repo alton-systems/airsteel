@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the system doesn't know of the way from the score to the ear and
-//! back: how to measure it, and where it is kept.
+//! back: how to measure it, or guess it from claps, and where it is kept.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,9 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::program::{Program, Sound};
 use crate::sample::{Sample, SampleBank};
-use crate::score::Score;
+use crate::score::{Score, Tempo};
 
-/// The numbers measured, one for each input and output.
+/// The numbers known, one for each input and output.
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Latencies {
     #[serde(default, rename = "pair")]
@@ -23,6 +24,34 @@ struct Pair {
     input: String,
     output: String,
     ms: f64,
+    #[serde(default, skip_serializing_if = "By::is_measured")]
+    by: By,
+}
+
+/// Where a number is from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum By {
+    #[default]
+    Measured,
+    Hand,
+    Claps,
+}
+
+impl By {
+    fn is_measured(&self) -> bool {
+        *self == Self::Measured
+    }
+}
+
+impl fmt::Display for By {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Measured => "measured",
+            Self::Hand => "set by hand",
+            Self::Claps => "estimated from claps",
+        })
+    }
 }
 
 /// `~/.config/airsteel/latency.toml`, or where the system keeps such things.
@@ -60,18 +89,23 @@ impl Latencies {
     }
 
     pub fn get(&self, input: &str, output: &str) -> Option<f64> {
-        let pair = |p: &&Pair| p.input == input && p.output == output;
-        let ms = self.pairs.iter().find(pair)?.ms;
-        ms.is_finite().then_some(ms)
+        self.known(input, output).map(|(ms, _)| ms)
     }
 
-    pub fn set(&mut self, input: &str, output: &str, ms: f64) {
+    pub fn known(&self, input: &str, output: &str) -> Option<(f64, By)> {
+        let pair = |p: &&Pair| p.input == input && p.output == output;
+        let pair = self.pairs.iter().find(pair)?;
+        pair.ms.is_finite().then_some((pair.ms, pair.by))
+    }
+
+    pub fn set(&mut self, input: &str, output: &str, ms: f64, by: By) {
         self.pairs
             .retain(|p| p.input != input || p.output != output);
         self.pairs.push(Pair {
             input: input.into(),
             output: output.into(),
             ms,
+            by,
         });
     }
 }
@@ -159,6 +193,80 @@ pub fn measure(take: &[f32], sample_rate: u32) -> Result<f64, String> {
     Ok((middle * 10.0).round() / 10.0)
 }
 
+/// From one click to the next, for clapping along.
+const BEAT: f64 = 0.6;
+/// The first claps of a take, while a person finds the beat.
+const SETTLING: usize = 4;
+const CLAPS: usize = 16;
+/// Bars of [`clap_program`] to record, after one that only plays.
+pub const CLAP_BARS: u32 = (SETTLING + CLAPS) as u32 / 4;
+/// So long before a beat, and until the same before the next, a clap is of it.
+const AHEAD: f64 = 0.15;
+/// A clap further than this from the middle one is a slip.
+const NEAR_MS: f64 = 40.0;
+/// How many must be near it. Claps with no beat at all would be 2 or 3.
+const ENOUGH: usize = 10;
+
+/// Clicks to clap along to.
+pub fn clap_program() -> Program {
+    let mut program = Program::click(4);
+    program.tempo = Tempo::from_bpm(60.0 / BEAT).expect("a tempo like any other");
+    program
+}
+
+/// What claps say.
+#[derive(Debug, PartialEq)]
+pub struct Claps {
+    /// How late the middle one is.
+    pub ms: f64,
+    /// How many it is from, and how far from it they are at most.
+    pub near: usize,
+    pub spread_ms: f64,
+}
+
+impl Claps {
+    pub const ASKED: usize = CLAPS;
+}
+
+/// How late claps are in a take of [`clap_program`].
+pub fn claps(take: &[f32], sample_rate: u32) -> Result<Claps, String> {
+    let rate = f64::from(sample_rate);
+    let frames = |seconds: f64| (seconds * rate).round() as usize;
+    let mut found: Vec<f64> = (SETTLING..SETTLING + CLAPS)
+        .filter_map(|beat| {
+            let start = frames(beat as f64 * BEAT - AHEAD);
+            let here = take.get(start..(start + frames(BEAT)).min(take.len()))?;
+            let mut loud: Vec<f32> = here.iter().map(|s| s.abs()).collect();
+            let peak = loud.iter().copied().fold(0.0, f32::max);
+            // Where it starts, and not its loudest sample. What is softer may
+            // be the click itself, from the headphones.
+            let at = loud.iter().position(|s| *s >= peak * 0.3)?;
+            let middle = loud.len() / 2;
+            let around = *loud.select_nth_unstable_by(middle, f32::total_cmp).1;
+            let clear = peak > 0.003 && peak > around * 10.0;
+            clear.then_some((at as f64 / rate - AHEAD) * 1e3)
+        })
+        .collect();
+    found.sort_by(f64::total_cmp);
+    let heard = found.len();
+    let middle = found.get(heard / 2).copied().unwrap_or(0.0);
+    found.retain(|ms| (ms - middle).abs() <= NEAR_MS);
+    if found.len() < ENOUGH {
+        return Err(format!(
+            "of {CLAPS} claps, {heard} were clear and {} of those steady: clap once on each \
+             click, close to the microphone, with nothing else sounding",
+            found.len()
+        ));
+    }
+    let ms = found[found.len() / 2].round();
+    let spread_ms = found.iter().map(|at| (at - ms).abs()).fold(0.0, f64::max);
+    Ok(Claps {
+        ms,
+        near: found.len(),
+        spread_ms: spread_ms.round(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,6 +308,80 @@ mod tests {
         }
     }
 
+    /// A take of claps, each so many milliseconds after its beat, over hiss
+    /// and the click itself, soft and 3 ms late.
+    fn clapped(late: impl Fn(usize) -> Option<f64>, noise: f32) -> Vec<f32> {
+        let mut take = vec![0.0; 48_000 * 12];
+        let mut hiss = 1u32;
+        let mut next = || {
+            hiss = hiss.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (hiss >> 16) as f32 / 32_768.0 - 1.0
+        };
+        take.iter_mut().for_each(|s| *s = noise * next());
+        for beat in 0..SETTLING + CLAPS {
+            let mut add = |ms: f64, loud: f32| {
+                let start = ((beat as f64 * BEAT + ms / 1e3) * 48_000.0).round() as usize;
+                for i in 0..2_400 {
+                    if let Some(s) = take.get_mut(start + i) {
+                        *s += loud * next() * (-(i as f32) / 400.0).exp();
+                    }
+                }
+            };
+            add(3.0, 0.02);
+            if let Some(ms) = late(beat) {
+                add(ms, 0.4);
+            }
+        }
+        take
+    }
+
+    #[test]
+    fn claps_say_about_how_late_they_are() {
+        // As uneven as a person, by up to 6 ms.
+        let uneven = |beat: usize| [0.0, 6.0, -5.0, 2.0, -6.0, 3.0, -2.0][beat % 7];
+        for late in [-20.0, 0.0, 37.0, 180.0, 400.0] {
+            let steady = |beat| Some(late + uneven(beat));
+            let found = claps(&clapped(steady, 0.005), 48_000).unwrap();
+            assert!((found.ms - late).abs() <= 2.0, "{late}: {found:?}");
+            assert!(found.near == CLAPS && found.spread_ms <= 9.0, "{found:?}");
+            // The first ones far off, one missed, and two that slip.
+            let worse = |beat| match beat {
+                0..4 => Some(late.max(0.0) + 45.0 * beat as f64),
+                7 => None,
+                9 => Some(late + 48.0),
+                15 => Some(late.max(0.0) - 70.0),
+                _ => steady(beat),
+            };
+            let found = claps(&clapped(worse, 0.005), 48_000).unwrap();
+            assert!((found.ms - late).abs() <= 3.0, "{late}: {found:?}");
+            // So late, one that slips is also heard at the next beat.
+            assert!((ENOUGH..=CLAPS - 3).contains(&found.near), "{found:?}");
+        }
+    }
+
+    #[test]
+    fn claps_that_are_not_clear_or_not_on_a_beat_give_no_number() {
+        let anywhere = |beat| Some([310.0, -90.0, 120.0, 230.0, 20.0, 400.0, 170.0][beat % 7]);
+        let few = |beat| (beat % 2 == 0).then_some(37.0);
+        let mut silence = vec![0.0; 48_000 * 12];
+        assert!(
+            claps(&silence, 48_000)
+                .unwrap_err()
+                .contains("0 were clear")
+        );
+        silence.truncate(48_000);
+        for bad in [
+            clapped(anywhere, 0.005),
+            clapped(few, 0.05),
+            // Nobody claps, and it is noisy.
+            clapped(|_| None, 0.1),
+            silence,
+            Vec::new(),
+        ] {
+            assert!(claps(&bad, 48_000).unwrap_err().contains("clap once"));
+        }
+    }
+
     #[test]
     fn each_pair_has_its_own() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-latency");
@@ -207,14 +389,24 @@ mod tests {
         let file = folder.join("airsteel/latency.toml");
         let mut known = Latencies::read(&file).unwrap();
         assert_eq!(known, Latencies::default());
-        known.set("mic", "speaker", 9.0);
-        known.set("mic", "phones", 1.5);
-        known.set("mic", "speaker", 3.2);
+        known.set("mic", "speaker", 9.0, By::Hand);
+        known.set("mic", "phones", 37.0, By::Hand);
+        known.set("line", "speaker", 40.0, By::Claps);
+        known.set("mic", "speaker", 3.2, By::Measured);
         known.write(&file).unwrap();
         let known = Latencies::read(&file).unwrap();
         assert_eq!(known.get("mic", "speaker"), Some(3.2));
-        assert_eq!(known.get("mic", "phones"), Some(1.5));
+        assert_eq!(known.known("mic", "speaker"), Some((3.2, By::Measured)));
+        assert_eq!(known.known("mic", "phones"), Some((37.0, By::Hand)));
+        assert_eq!(known.known("line", "speaker"), Some((40.0, By::Claps)));
         assert_eq!(known.get("line", "phones"), None);
+        // One from before it was said where they are from.
+        let old = "[[pair]]\ninput = \"mic\"\noutput = \"speaker\"\nms = 0.4\n";
+        std::fs::write(&file, old).unwrap();
+        let known = Latencies::read(&file).unwrap();
+        assert_eq!(known.known("mic", "speaker"), Some((0.4, By::Measured)));
+        known.write(&file).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), old);
         std::fs::write(&file, "pair = 3").unwrap();
         assert!(Latencies::read(&file).is_err());
     }

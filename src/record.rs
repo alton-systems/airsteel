@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::device::{self, Output};
 use crate::input::{Input, Inputs, System, output_id};
-use crate::latency::{self, Latencies};
+use crate::latency::{self, By, Claps, Latencies};
 use crate::link::Controller;
 use crate::protocol::{CountIn, Reply};
 use crate::recorder::{self, Channels, Place, Recorder, Told};
@@ -26,19 +26,17 @@ const SLIP_MS: f64 = 3.0;
 struct Choice {
     input: Input,
     channels: Channels,
-    latency_ms: Option<f64>,
 }
 
 fn choices(inputs: Vec<(Input, Option<f64>)>) -> Vec<Choice> {
     let mut choices = Vec::new();
-    for (input, latency_ms) in inputs {
+    for (input, _) in inputs {
         let ones = (1..=input.channels).map(Channels::One);
         let pairs = (1..input.channels).step_by(2);
         for channels in ones.chain(pairs.map(|left| Channels::Pair(left, left + 1))) {
             choices.push(Choice {
                 input: input.clone(),
                 channels,
-                latency_ms,
             });
         }
     }
@@ -53,14 +51,19 @@ pub fn inputs() -> Result<(), String> {
         clock: Instant::now(),
     };
     let choices = choices(system.list()?);
+    let known = match latency::default_file() {
+        Some(file) => Latencies::read(&file)?,
+        None => Latencies::default(),
+    };
+    let output = output_id().unwrap_or_default();
     if choices.is_empty() {
         println!("no inputs");
     }
     for (i, choice) in choices.iter().enumerate() {
         let (input, channels) = (&choice.input, choice.channels);
         if channels == Channels::One(1) {
-            let latency = match choice.latency_ms {
-                Some(ms) => format!("latency measured: {ms} ms"),
+            let latency = match known.known(&input.id, &output) {
+                Some((ms, by)) => format!("latency {by}: {ms} ms"),
                 None => "latency not measured".into(),
             };
             let default = if input.default { ", the default" } else { "" };
@@ -226,27 +229,116 @@ fn warn(peak: f32, slip_ms: f64, xruns: u32) {
     }
 }
 
-/// Measures how late a sound comes back, and keeps the number for this input
-/// and output.
-pub fn latency(input: Option<&str>, buffer: Option<u32>) -> Result<(), String> {
+/// How `airsteel latency` gets its number.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum How {
+    /// By a sound that comes back.
+    Loopback,
+    /// By a person who claps along.
+    Claps,
+    /// They know it.
+    Hand(f64),
+}
+
+/// Gets how much later than the system says a sound comes back, and keeps the
+/// number for this input and output.
+pub fn latency(input: Option<&str>, buffer: Option<u32>, how: How) -> Result<(), String> {
     let file = latency::default_file().ok_or("no home folder to keep the number in")?;
     // First, so that a file that can't be read is known before the noise.
     let mut known = Latencies::read(&file)?;
-    let (mut output, mut controller, mut system) = open(buffer)?;
     let to = output_id().ok_or("the sound server doesn't say what the output is")?;
+    let (from, ms, by, said) = match how {
+        How::Hand(ms) => {
+            let mut system = System {
+                sample_rate: 48_000,
+                clock: Instant::now(),
+            };
+            let (id, channels) = find(&mut system, input)?;
+            // Only to know that it is there, and which the default one is.
+            let opened = system.open(id.as_deref(), channels)?;
+            (
+                opened.input.id,
+                ms,
+                By::Hand,
+                format!("{ms} ms, {}", By::Hand),
+            )
+        }
+        How::Loopback => {
+            let (from, take, rate) = listen(input, buffer, &to, how)?;
+            let ms = latency::measure(&take, rate).map_err(|e| no_loopback(&e, input))?;
+            let said = format!("{ms} ms more than the system says");
+            (from, ms, By::Measured, said)
+        }
+        How::Claps => {
+            let (from, take, rate) = listen(input, buffer, &to, how)?;
+            let claps = latency::claps(&take, rate)?;
+            (from, claps.ms, By::Claps, estimate(&claps))
+        }
+    };
+    known.set(&from, &to, ms, by);
+    known.write(&file)?;
+    println!("{said}; kept in {}", file.display());
+    if by == By::Claps {
+        eprintln!("{EARLY}");
+    }
+    Ok(())
+}
+
+const EARLY: &str = "this is an estimate: people tend to clap a little early, so the real number \
+                     may be some milliseconds higher. `airsteel latency` without --tap measures \
+                     it, where the sound can come back; --set changes it";
+
+fn estimate(claps: &Claps) -> String {
+    format!(
+        "about {} ms more than the system says, from {} of {} claps, all within {} ms of it",
+        claps.ms,
+        claps.near,
+        Claps::ASKED,
+        claps.spread_ms
+    )
+}
+
+/// Why a loopback may fail with everything in its place, and what to do.
+fn no_loopback(error: &str, input: Option<&str>) -> String {
+    let input = input.map_or(String::new(), |input| format!(" --input {input}"));
+    format!(
+        "{error}. The device may also cancel its own echo, as USB headsets made for calls do: \
+         then clap along instead, with `airsteel latency{input} --tap`"
+    )
+}
+
+/// Plays what there is to hear for `how`, and records it from `input`: its id,
+/// the take, and its sample rate.
+fn listen(
+    input: Option<&str>,
+    buffer: Option<u32>,
+    to: &str,
+    how: How,
+) -> Result<(String, Vec<f32>, u32), String> {
+    let (mut output, mut controller, mut system) = open(buffer)?;
     let (id, channels) = find(&mut system, input)?;
     if channels.count() > 1 {
         return Err("one channel is enough to measure".into());
     }
     let opened = system.open(id.as_deref(), channels)?;
+    let from = opened.input.id;
     let mut recorder = Recorder::new(opened.heard, output.sample_rate, 0.0);
     // `_sample` is dropped after the output is: see `test_program`.
-    let (program, _sample) = latency::test_program(output.sample_rate);
+    let (program, bars, _sample) = if how == How::Claps {
+        eprintln!(
+            "from {to} to {from}, channel {channels}: with headphones on, clap once on each \
+             click, close to the microphone. It takes 15 seconds, and the first claps don't count"
+        );
+        (latency::clap_program(), latency::CLAP_BARS, None)
+    } else {
+        eprintln!(
+            "measuring from {to} to {from}, channel {channels}: 8 seconds, with a sound each \
+             half second"
+        );
+        let (program, sample) = latency::test_program(output.sample_rate);
+        (program, latency::BARS, Some(sample))
+    };
     controller.load(program).map_err(|e| e.to_string())?;
-    eprintln!(
-        "measuring from {to} to {}, channel {channels}: 8 seconds, with a sound each half second",
-        opened.input.id
-    );
     let (mut asked, start) = (false, Instant::now());
     let taken = loop {
         std::thread::sleep(Duration::from_millis(5));
@@ -267,7 +359,7 @@ pub fn latency(input: Option<&str>, buffer: Option<u32>) -> Result<(), String> {
             recorder.arm(Place::Memory)?;
             let take = Take {
                 bar: 0,
-                bars: NonZeroU32::new(latency::BARS),
+                bars: NonZeroU32::new(bars),
                 click: None,
             };
             controller.record(take).map_err(|e| e.to_string())?;
@@ -276,19 +368,41 @@ pub fn latency(input: Option<&str>, buffer: Option<u32>) -> Result<(), String> {
         }
     };
     drop(output);
-    let ms = latency::measure(&taken.samples, system.sample_rate)?;
-    known.set(&opened.input.id, &to, ms);
-    known.write(&file)?;
-    println!(
-        "{ms} ms more than the system says; kept in {}",
-        file.display()
-    );
-    Ok(())
+    Ok((from, taken.samples, system.sample_rate))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_loopback_that_fails_says_to_clap() {
+        let silent = latency::measure(&[], 48_000).unwrap_err();
+        let said = no_loopback(&silent, Some("7"));
+        for says in [
+            "didn't come back",
+            "cancel its own echo",
+            "latency --input 7 --tap`",
+        ] {
+            assert!(said.contains(says), "{said}");
+        }
+        assert!(no_loopback(&silent, None).contains("`airsteel latency --tap`"));
+    }
+
+    #[test]
+    fn an_estimate_says_that_it_is_one() {
+        let claps = Claps {
+            ms: 37.0,
+            near: 14,
+            spread_ms: 6.0,
+        };
+        let said = estimate(&claps);
+        assert!(
+            said.contains("about 37 ms") && said.contains("14 of 16 claps"),
+            "{said}"
+        );
+        assert!(EARLY.contains("estimate") && EARLY.contains("early"));
+    }
 
     #[test]
     fn each_channel_and_each_pair_has_a_number() {
