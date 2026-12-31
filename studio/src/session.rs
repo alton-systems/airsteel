@@ -4,7 +4,8 @@
 
 use std::rc::Rc;
 
-use crate::score::{Edit, Playing, Read};
+use crate::listen::Listen;
+use crate::score::{Edit, Key, Playing, Read};
 
 /// A score for the engine.
 #[derive(Clone)]
@@ -13,6 +14,10 @@ struct Sent {
     /// As it was sent, whatever the editor has now.
     text: Rc<str>,
     read: Read,
+    /// What its tracks are called now.
+    keys: Vec<Key>,
+    /// Those that the engine was told not to let be heard.
+    silent: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -23,6 +28,9 @@ pub struct Session {
     ready: Option<Sent>,
     /// What the engine was given and may be playing, the oldest first.
     given: Vec<Sent>,
+    /// The one that played before: its last notes may still sound.
+    past: Option<Sent>,
+    pub listen: Listen,
     next_id: u64,
     playing: bool,
     /// The score, the bar and the step, as the engine last said.
@@ -45,26 +53,75 @@ impl Session {
 
     /// The text changed. Every score still knows where its words are.
     pub fn edit(&mut self, edit: &Edit) {
-        let sent = self.ready.iter_mut().chain(&mut self.given);
-        for read in self.now.iter_mut().chain(sent.map(|sent| &mut sent.read)) {
-            read.edit(edit);
+        if let Some(now) = &mut self.now {
+            now.edit(edit);
         }
+        for sent in self.all() {
+            sent.read.edit(edit);
+        }
+    }
+
+    fn all(&mut self) -> impl Iterator<Item = &mut Sent> {
+        let sent = self.past.iter_mut().chain(&mut self.ready);
+        sent.chain(&mut self.given)
+    }
+
+    /// What the engine has: the ids, and what the tracks of each are called.
+    pub fn at_the_engine(&self) -> impl Iterator<Item = (u64, &[Key])> {
+        let sent = self.past.iter().chain(&self.given);
+        sent.map(|sent| (sent.id, &*sent.keys))
+    }
+
+    /// What to tell the engine, of each score that it has: which tracks not to
+    /// let be heard, where that changed.
+    pub fn hush(&mut self) -> Vec<(u64, Vec<usize>)> {
+        let mut changed = Vec::new();
+        for sent in self.past.iter_mut().chain(&mut self.given) {
+            let silent = self.listen.silent(&sent.keys);
+            if silent != sent.silent {
+                sent.silent.clone_from(&silent);
+                changed.push((sent.id, silent));
+            }
+        }
+        changed
+    }
+
+    /// `SOLO congas`, if something isn't heard as it is.
+    pub fn listening(&self) -> Option<String> {
+        self.listen.says(&self.now.as_ref()?.keys())
+    }
+
+    /// A track with another name is still the one that was chosen, also in the
+    /// scores from before.
+    fn show(&mut self, read: Read) {
+        let renamed = self.now.as_ref().map(|now| now.renamed(&read));
+        if let Some(renamed) = renamed.filter(|renamed| !renamed.is_empty()) {
+            self.listen.rename(&renamed);
+            for key in self.all().flat_map(|sent| &mut sent.keys) {
+                if let Some((_, new)) = renamed.iter().find(|(old, _)| old == key) {
+                    *key = new.clone();
+                }
+            }
+        }
+        self.now = Some(read);
     }
 
     /// The text is a good score, and only the notes show it.
     pub fn read(&mut self, read: Read) {
-        self.now = Some(read);
+        self.show(read);
     }
 
     /// A good score, to be heard.
     pub fn send(&mut self, text: &str, read: Read) {
+        self.show(read.clone());
         self.next_id += 1;
         self.ready = Some(Sent {
             id: self.next_id,
             text: text.into(),
-            read: read.clone(),
+            keys: read.keys(),
+            read,
+            silent: Vec::new(),
         });
-        self.now = Some(read);
     }
 
     /// The text of what plays: until the next bar, or if the engine refused the
@@ -80,9 +137,9 @@ impl Session {
     }
 
     /// What to load into the engine, if there is something that it doesn't
-    /// have.
-    pub fn give(&mut self) -> Option<(u64, &Read)> {
-        let ready = self.ready.as_ref()?;
+    /// have, and which of its tracks start silent.
+    pub fn give(&mut self) -> Option<(u64, &Read, &[usize])> {
+        let ready = self.ready.as_mut()?;
         if self.given.iter().any(|given| given.id == ready.id) {
             return None;
         }
@@ -90,8 +147,9 @@ impl Session {
             // It takes the place of the others, and none will be heard.
             self.given.clear();
         }
+        ready.silent = self.listen.silent(&ready.keys);
         self.given.push(ready.clone());
-        Some((ready.id, &ready.read))
+        Some((ready.id, &ready.read, &ready.silent))
     }
 
     /// Whether there is a score to play. From here on, its steps count.
@@ -109,6 +167,7 @@ impl Session {
     pub fn gone(&mut self) {
         self.stop();
         self.given.clear();
+        self.past = None;
     }
 
     /// The engine started a step. Those that were on their way when it was
@@ -119,7 +178,9 @@ impl Session {
         }
         if let Some(at) = self.given.iter().position(|given| given.id == id) {
             // What was before it won't come back.
-            self.given.drain(..at);
+            if let Some(before) = self.given.drain(..at).next() {
+                self.past = Some(before);
+            }
             self.step = Some((id, bar, step));
         }
     }
@@ -156,14 +217,14 @@ mod tests {
         let mut session = Session::default();
         assert!(!session.play(), "there is nothing to play");
         session.send("x .", read("x ."));
-        let (old, _) = session.give().unwrap();
+        let (old, ..) = session.give().unwrap();
         assert!(session.give().is_none(), "it has it already");
         assert!(session.play());
         session.step(old, 1, 1);
         assert_eq!(sounds(&session), [true]);
 
         session.send(". x", read(". x"));
-        let (new, _) = session.give().unwrap();
+        let (new, ..) = session.give().unwrap();
         // It waits for its bar.
         session.step(old, 1, 2);
         assert_eq!(sounds(&session), [false]);
@@ -204,7 +265,7 @@ mod tests {
     fn a_step_that_comes_after_a_stop_lights_nothing() {
         let mut session = Session::default();
         session.send("x .", read("x ."));
-        let (id, _) = session.give().unwrap();
+        let (id, ..) = session.give().unwrap();
         session.play();
         session.step(id, 1, 1);
         session.stop();
@@ -213,10 +274,40 @@ mod tests {
     }
 
     #[test]
+    fn a_solo_is_told_of_each_score_that_may_sound() {
+        let song = |names: &[&str]| {
+            let track = |name| format!("(track \"{name}\" (instrument \"hat\") (steps \"x\"))");
+            let tracks: String = names.iter().map(track).collect();
+            let source = format!("(tempo 120) (steps-per-bar 1) {tracks}");
+            Read::new(Song::read(&source).unwrap())
+        };
+        let mut session = Session::default();
+        session.send("1", song(&["kick", "congas"]));
+        let (first, _, silent) = session.give().unwrap();
+        assert!(silent.is_empty());
+        session.play();
+        session.step(first, 1, 1);
+        // The next one has them the other way, and starts as it has to.
+        let congas = session.now().unwrap().keys()[1].clone();
+        session.listen.solo(&[congas]);
+        assert_eq!(session.hush(), [(first, vec![0])]);
+        assert!(session.hush().is_empty(), "it was told");
+        session.now = None;
+        session.send("2", song(&["congas", "kick"]));
+        let (second, _, silent) = session.give().unwrap();
+        assert_eq!(silent, [1]);
+        // It plays, and of the one before the last notes still sound.
+        session.step(second, 2, 1);
+        session.listen.clear();
+        assert_eq!(session.hush(), [(first, vec![]), (second, vec![])]);
+        assert_eq!(session.listening(), None);
+    }
+
+    #[test]
     fn a_new_engine_is_given_the_score_again() {
         let mut session = Session::default();
         session.send("x .", read("x ."));
-        let (id, _) = session.give().unwrap();
+        let (id, ..) = session.give().unwrap();
         session.play();
         session.gone();
         assert!(!session.is_playing());

@@ -23,6 +23,7 @@ use gpui_component::input::{
 
 use crate::engine::{Engine, Said};
 use crate::gesture::{Brush, Edits, Grip, Motion, Outcome, Paint, Strip, between};
+use crate::listen::Listen;
 use crate::notes::{LABELS, Layout};
 use crate::panel::{Look, Picture};
 use crate::score::{Edit, Read, is_rest, offset, word_at};
@@ -56,7 +57,11 @@ actions!(
         ShowVersions,
         FullSize,
         Back,
-        DeleteNote
+        DeleteNote,
+        Solo,
+        AlsoSolo,
+        Mute,
+        HearAll
     ]
 );
 
@@ -72,6 +77,10 @@ pub fn keys() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-r", ShowNotes, None),
         KeyBinding::new("ctrl-shift-h", ShowVersions, None),
         KeyBinding::new("ctrl-shift-r", FullSize, None),
+        KeyBinding::new("alt-s", Solo, None),
+        KeyBinding::new("alt-shift-s", AlsoSolo, None),
+        KeyBinding::new("alt-m", Mute, None),
+        KeyBinding::new("alt-0", HearAll, None),
         KeyBinding::new("escape", Back, notes),
         KeyBinding::new("delete", DeleteNote, notes),
         KeyBinding::new("backspace", DeleteNote, notes),
@@ -111,6 +120,14 @@ pub struct Studio {
     /// What went wrong, and at which byte of the text.
     trouble: Option<(SharedString, Option<usize>)>,
     tempo: Option<f64>,
+    /// What is kept beside the song of how one listens.
+    kept: Option<String>,
+    /// Something isn't heard as it is, and the top bar says so: lit or not.
+    blinking: bool,
+    lit: bool,
+    volume: Option<Volume>,
+    /// Less than a notch of the wheel, so far.
+    turned: f32,
     pub notes: Notes,
 }
 
@@ -266,6 +283,9 @@ impl Studio {
         });
         editor.update(cx, |editor, cx| editor.focus(window, cx));
 
+        let kept = history.aside();
+        let mut session = Session::default();
+        session.listen = kept.as_deref().map(Listen::from_json).unwrap_or_default();
         let mut this = Self {
             path,
             saved: text.clone(),
@@ -290,12 +310,17 @@ impl Studio {
             versions: Versions::default(),
             marks,
             cursor: 0,
-            session: Session::default(),
+            session,
             reading: Reading::default(),
             engine: None,
             xruns: 0,
             trouble: None,
             tempo: None,
+            kept,
+            blinking: false,
+            lit: false,
+            volume: None,
+            turned: 0.0,
             notes: Notes {
                 open: false,
                 full: false,
@@ -638,6 +663,7 @@ impl Studio {
                 } else {
                     self.session.read(read);
                 }
+                self.keep_listening(cx);
                 self.point(cx);
             }
             // Half a word is no mistake: what is typed is judged when sent.
@@ -722,9 +748,9 @@ impl Studio {
     /// The engine plays the last good score sent: at once, or from the next bar.
     fn give(&mut self) {
         if let Some(engine) = &self.engine
-            && let Some((id, read)) = self.session.give()
+            && let Some((id, read, silent)) = self.session.give()
         {
-            engine.load(id, read.song.to_json());
+            engine.load(id, read.song.to_json(), silent);
         }
     }
 
@@ -1425,6 +1451,7 @@ impl Studio {
                     .child(standing)
             }))
             .child(div().flex_1())
+            .children(self.listening(cx))
             .children(tempo.map(|tempo| {
                 let label = div().flex_none().font_family(theme::CODE);
                 let label = label.text_size(px(12.0));
@@ -1584,16 +1611,23 @@ impl Studio {
             .flex_1()
             .min_h(px(0.0))
             .bg(colour(theme::VOID))
+            .flex()
+            .flex_row_reverse()
             .child(glow.absolute().size_full())
             .child(
-                Editor::new(&self.editor)
-                    .appearance(false)
-                    .bordered(false)
-                    .h(gpui::relative(1.0))
-                    .font(theme::code_font())
-                    .text_size(px(14.0))
-                    .line_height(px(23.0)),
+                div().flex_1().min_w(px(0.0)).h_full().child(
+                    Editor::new(&self.editor)
+                        .appearance(false)
+                        .bordered(false)
+                        .h(gpui::relative(1.0))
+                        .font(theme::code_font())
+                        .text_size(px(14.0))
+                        .line_height(px(23.0)),
+                ),
             )
+            // Painted after the code, and on its left.
+            .child(self.margin(cx))
+            .child(self.wheel(cx))
             .children(self.versions(cx))
     }
 
@@ -1686,7 +1720,6 @@ impl Studio {
                 .child(space)
                 .into_any_element();
         };
-        let track = &now.song.tracks[self.notes.track.unwrap_or_default()];
         let what = match pattern.kind {
             Kind::Notes => "piano roll",
             Kind::Steps => "step grid",
@@ -1694,16 +1727,12 @@ impl Studio {
         let bars = pattern.steps / now.song.steps_per_bar();
         let bars = format!("{bars} {}", if bars == 1 { "bar" } else { "bars" });
         title = title
-            .child(
-                div()
-                    .font_family(theme::DISPLAY)
-                    .text_size(px(11.0))
-                    .text_color(colour(theme::STEEL_50))
-                    .child(track.name.clone()),
-            )
+            .children(self.track_name(self.notes.track.unwrap_or_default(), cx))
             .child(small(theme::STEEL_500).child(what))
             .child(small(theme::STEEL_500).child(bars))
-            .when(self.notes.full, |title| title.child(self.line(cx)));
+            .when(self.notes.full, |title| {
+                title.child(self.line(cx)).children(self.listening(cx))
+            });
 
         let position = self.session.position();
         let step = position.map(|(bar, step)| now.step(bar, step));
@@ -1920,6 +1949,10 @@ impl Render for Studio {
             .on_action(cx.listener(Self::show_notes))
             .on_action(cx.listener(Self::full_size))
             .on_action(cx.listener(Self::show_versions))
+            .on_action(cx.listener(Self::solo))
+            .on_action(cx.listener(Self::also_solo))
+            .on_action(cx.listener(Self::mute))
+            .on_action(cx.listener(Self::hear_all))
             .capture_action(cx.listener(Self::undo))
             .capture_action(cx.listener(Self::redo))
             .on_mouse_move(cx.listener(Self::drag))
@@ -1963,6 +1996,10 @@ impl Render for Studio {
             .child(studio)
     }
 }
+
+mod mix;
+
+use mix::Volume;
 
 #[cfg(test)]
 mod tests;

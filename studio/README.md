@@ -35,6 +35,11 @@ and `test` in here too.
 | `ctrl-shift-r` | the notes over the whole window, and back |
 | `ctrl-shift-h` | opens and closes the list of versions |
 | `ctrl-z`, `ctrl-shift-z` | undo and redo, in the code and in the notes |
+| `alt-s` | solo: only the track that the cursor is on, or that the notes show, is heard; again, all are |
+| `alt-shift-s` | that track joins the ones in solo, or leaves them |
+| `alt-m` | mutes that track, or lets it back in |
+| `alt-0` | clears every solo and mute |
+| `alt`-scroll | over a track, its volume |
 | `esc` | from full size, back to the code |
 | `ctrl`-scroll, `shift`-scroll | at full size, zooms sideways, and up and down |
 | `delete` | after a click in the notes, what is lit becomes a rest |
@@ -64,6 +69,32 @@ and `test` in here too.
   the button is up.
 - **A file that changed on disk** isn't written over without asking twice. What
   it had is then a version, and an undo away.
+
+## Solo, mute and volume
+
+- **Solo and mute are how one listens, and not the music.** They act at once, in
+  10 ms, without waiting for the bar. They are never in the text, in the
+  history, in a version or in a render. `S` and `M` are beside each `(track
+  ...)` in the code, and beside the track's name over the notes; `shift` and a
+  click on `S` is `alt-shift-s`.
+- **The ducking stays.** A kick that is muted, or left out of a solo, still
+  makes room in the 808: only its sound goes.
+- **The top bar says so while it lasts**, and blinks: `SOLO congas`. A click on
+  it clears all. It is kept in `.airsteel/`, so a song opened again with a solo
+  has it, and says it from the start.
+- **A track is known by its name.** One that is given another in the code is
+  still the same one. One that is taken out of the score does nothing until it
+  is back. To solo one that is muted lets it back in.
+- **To turn a track off in the music itself**, write it: comment the track out,
+  or take its `play` out of a section. That is in the text, so it has an undo and
+  a version, and a render has it too.
+- **The volume is music, so it is in the text.** `alt` and the wheel, over a
+  track in the code or its name over the notes, change the number in its
+  `(gain ...)` by 0.02, or by 0.01 below 0.1. It is heard at once, smoothly, and
+  one undo takes back a turn of the wheel, up to a pause of 0.4 seconds. A track
+  with no `gain` gets one, from 0.5, which is what it had. Tracks whose gain is
+  the same number, by a name or a function, change together, and the line at the
+  bottom names them. One that the score computes is left alone, and it says so.
 
 ## Undo and versions
 
@@ -150,15 +181,17 @@ src/gesture.rs   # from the notes to the text: what each gesture writes
 src/notes.rs     # where each note goes, and which one is under the pointer
 src/syntax.rs    # the colours of the code
 src/typing.rs    # which keys are one action
+src/listen.rs    # solo and mute
 src/engine.rs    # airsteel-engine serve, on threads of its own
 src/studio.rs    # the window; its tests, in src/studio/, have one in memory only
+src/studio/mix.rs # solo, mute and volume in the window
 src/versions.rs  # the list of versions
 src/panel.rs     # draws the roll and the grid
 src/theme.rs     # colours and fonts
 src/measure.rs   # only with the feature `measure`
 ```
 
-The first seven know nothing of a window, and have the tests.
+The first eight know nothing of a window, and have the tests.
 
 ## How it looks
 

@@ -1112,3 +1112,333 @@ fn killed_and_opened_again(cx: &mut TestAppContext) {
     hands.press("ctrl-shift-h");
     assert_eq!(hands.listed(), [(Who::Person, true), (Who::Outside, true)]);
 }
+
+// ---- solo, mute and volume ----
+
+impl Ear {
+    /// Of what came since: the ids and the tracks of each `mute`.
+    fn mutes(&mut self) -> Vec<Vec<u64>> {
+        self.of("mute")
+            .iter()
+            .map(|mute| {
+                let tracks = mute["tracks"].as_array().unwrap().iter();
+                tracks.map(|track| track.as_u64().unwrap()).collect()
+            })
+            .collect()
+    }
+
+    fn of(&mut self, kind: &str) -> Vec<Value> {
+        self.asked
+            .try_iter()
+            .filter(|r| r["type"] == kind)
+            .collect()
+    }
+}
+
+impl Hands<'_> {
+    fn listening(&mut self) -> String {
+        self.studio
+            .read_with(self.cx, |this, _| this.session.listening())
+            .unwrap_or_default()
+    }
+
+    /// Something with a name, on the screen.
+    fn middle(&mut self, of: &'static str) -> Point<Pixels> {
+        self.cx
+            .debug_bounds(of)
+            .unwrap_or_else(|| panic!("no {of}"))
+            .center()
+    }
+
+    /// Where a byte of the code is.
+    fn place(&mut self, at: usize) -> Bounds<Pixels> {
+        let place = |this: &Studio, cx: &gpui::App| this.editor.read(cx).range_to_bounds(&(at..at));
+        self.studio.read_with(self.cx, place).unwrap()
+    }
+
+    /// The `(track ...)` of that name, in the code.
+    fn track(&mut self, name: &str) -> Bounds<Pixels> {
+        let at = self.text().find(&format!("(track {name:?}")).unwrap();
+        self.place(at)
+    }
+
+    /// A button in the margin, by how far it is from the edge.
+    fn margin(&mut self, track: &str, right: f32, keys: Modifiers) {
+        let y = self.track(track).center().y;
+        let left = self.cx.debug_bounds("margin").unwrap().left();
+        self.cx.simulate_click(point(left + px(right), y), keys);
+        self.cx.run_until_parked();
+    }
+
+    /// `alt` and the wheel, up or down.
+    fn wheel(&mut self, at: Point<Pixels>, notches: f32) {
+        self.cx.simulate_event(ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Lines(point(0.0, notches * 3.0)),
+            modifiers: Modifiers::alt(),
+            ..Default::default()
+        });
+        self.cx.run_until_parked();
+    }
+}
+
+const SOLO: f32 = 14.0;
+const MUTE: f32 = 33.0;
+
+#[gpui::test]
+fn solo_and_mute_act_at_once_and_write_nothing(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    let mut ear = Ear::on(&mut hands);
+    hands.show("bass");
+    hands.press("alt-s");
+    assert_eq!(ear.mutes(), [[0, 2]]);
+    assert_eq!(hands.listening(), "SOLO bass");
+    // Only one, unless it is added.
+    hands.show("lead");
+    hands.press("alt-s");
+    assert_eq!(ear.mutes(), [[0, 1]]);
+    hands.show("hat");
+    hands.press("alt-shift-s");
+    assert_eq!(ear.mutes(), [[1]]);
+    assert_eq!(hands.listening(), "SOLO hat, lead");
+    hands.press("alt-m");
+    assert_eq!(ear.mutes(), [[0, 1]]);
+    // To hear it is to have it back.
+    hands.press("alt-s");
+    assert_eq!(ear.mutes(), [[1, 2]]);
+    hands.press("alt-s");
+    assert_eq!(ear.mutes(), [Vec::<u64>::new()]);
+    assert_eq!(hands.listening(), "");
+    hands.press("alt-m alt-0");
+    assert_eq!(ear.mutes(), [vec![0], vec![]]);
+
+    assert_eq!(hands.text(), SOURCE);
+    assert!(!hands.unsaved());
+    hands.press("ctrl-z");
+    assert_eq!(hands.text(), SOURCE);
+    // Off every track, with the notes closed, it says what it needs.
+    hands.press("ctrl-r");
+    hands.cursor(0);
+    hands.press("alt-s");
+    assert!(hands.says().starts_with("put the cursor in a track"));
+    assert!(ear.mutes().is_empty());
+    // With them open, it is the track that they show.
+    hands.press("ctrl-r alt-m");
+    assert_eq!(ear.mutes(), [[0]]);
+}
+
+#[gpui::test]
+fn a_new_score_starts_with_the_same_ones_silent(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    let mut ear = Ear::on(&mut hands);
+    hands.show("bass");
+    hands.press("alt-s");
+    ear.mutes();
+    // A track before it, and another name: it is still that one.
+    let at = SOURCE.find("(track \"hat\"").unwrap();
+    hands.cursor(at);
+    hands.types("(track \"new\" (instrument \"kick\") (steps \"x . . . . . . .\"))\n");
+    hands.press("ctrl-enter");
+    let loads = ear.of("load");
+    assert_eq!(loads.last().unwrap()["mute"], serde_json::json!([0, 1, 3]));
+    let at = hands.text().find("bass").unwrap();
+    hands.cursor(at + 4);
+    hands.types("line");
+    assert_eq!(hands.listening(), "SOLO bassline");
+    assert!(ear.mutes().is_empty(), "nothing changed for the engine");
+    hands.press("ctrl-enter");
+    let loads = ear.of("load");
+    assert_eq!(loads.last().unwrap()["mute"], serde_json::json!([0, 1, 3]));
+}
+
+#[gpui::test]
+fn the_buttons_do_as_the_keys(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    let mut ear = Ear::on(&mut hands);
+    let plain = Modifiers::default();
+    hands.margin("bass", SOLO, plain);
+    assert_eq!(hands.listening(), "SOLO bass");
+    hands.margin("hat", SOLO, Modifiers::shift());
+    assert_eq!(hands.listening(), "SOLO hat, bass");
+    hands.margin("bass", SOLO, plain);
+    hands.margin("bass", SOLO, plain);
+    hands.margin("lead", MUTE, plain);
+    assert_eq!(hands.listening(), "MUTE lead");
+    // Between lines there is nothing.
+    let below = hands.track("hat");
+    let left = hands.cx.debug_bounds("margin").unwrap().left();
+    let line = point(left + px(SOLO), below.bottom() + px(4.0));
+    hands.cx.simulate_click(line, plain);
+    assert_eq!(hands.listening(), "MUTE lead");
+
+    // In the panel, for its track.
+    hands.show("bass");
+    let (solo, mute) = (hands.middle("panel S"), hands.middle("panel M"));
+    hands.cx.simulate_click(mute, plain);
+    assert_eq!(hands.listening(), "MUTE bass, lead");
+    hands.cx.simulate_click(solo, plain);
+    assert_eq!(hands.listening(), "SOLO bass \u{b7} MUTE lead");
+    // The sign in the top bar takes it all away.
+    let sign = hands.middle("listening");
+    hands.cx.simulate_click(sign, plain);
+    hands.cx.run_until_parked();
+    assert_eq!(hands.listening(), "");
+    assert!(hands.cx.debug_bounds("listening").is_none());
+    assert_eq!(ear.mutes().last().unwrap(), &Vec::<u64>::new());
+    assert_eq!(hands.text(), SOURCE);
+}
+
+#[gpui::test]
+fn what_was_soloed_is_so_the_next_day_and_blinks(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    let song = hands.song();
+    hands.show("bass");
+    hands.press("alt-s");
+    hands.close();
+
+    let mut hands = Hands::open(&song, cx);
+    assert_eq!(hands.listening(), "SOLO bass");
+    assert!(!hands.unsaved());
+    assert_eq!(hands.says(), "");
+    let lit = |hands: &mut Hands| hands.studio.read_with(hands.cx, |this, _| this.lit);
+    let first = lit(&mut hands);
+    hands.wait(0.6);
+    assert_ne!(lit(&mut hands), first);
+    hands.wait(0.5);
+    assert_eq!(lit(&mut hands), first);
+    // The first score that plays has it already.
+    let (engine, asked) = Engine::deaf();
+    hands
+        .studio
+        .update(hands.cx, |this, _| this.engine = Some(engine));
+    hands.press("ctrl-space");
+    let load = asked.try_iter().next().unwrap();
+    assert_eq!(load["mute"], serde_json::json!([0, 2]));
+    hands.press("alt-0");
+    hands.wait(1.0);
+    assert!(!hands.studio.read_with(hands.cx, |this, _| this.blinking));
+    hands.close();
+    let mut hands = Hands::open(&song, cx);
+    assert_eq!(hands.listening(), "");
+}
+
+#[gpui::test]
+fn the_wheel_writes_the_gain_and_is_heard_at_once(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    let mut ear = Ear::on(&mut hands);
+    hands.show("bass");
+    let cursor = |hands: &mut Hands| hands.studio.read_with(hands.cx, |this, _| this.cursor);
+    let before = cursor(&mut hands);
+    // One that has no gain gets the one that it had, and a notch.
+    let over = hands.track("lead").center() + point(px(30.0), px(0.0));
+    let instrument = "\"synth\") (mono #t)";
+    let with =
+        |gain: &str| SOURCE.replace(instrument, &format!("\"synth\") (gain {gain}) (mono #t)"));
+    hands.wheel(over, 0.5);
+    assert_eq!(hands.text(), SOURCE, "half a notch, as some send it");
+    hands.wheel(over, 0.5);
+    assert_eq!(hands.text(), with("0.52"));
+    hands.wait(0.3);
+    hands.wheel(over, 1.0);
+    hands.wait(0.3);
+    hands.wheel(over, 1.0);
+    assert_eq!(hands.text(), with("0.56"));
+    assert_eq!(hands.says(), "the gain of lead is 0.56");
+    let gains = ear.of("gain");
+    let said: Vec<_> = gains
+        .iter()
+        .map(|g| (g["track"].as_u64(), g["gain"].as_f64()))
+        .collect();
+    assert_eq!(said, [0.52, 0.54, 0.56].map(|gain| (Some(2), Some(gain))));
+    assert_eq!(cursor(&mut hands), before, "the cursor stays");
+    // Then, once, the text.
+    hands.wait(0.5);
+    assert_eq!(ear.of("load").len(), 1);
+    // After a pause it is another action; each is one undo.
+    hands.wheel(over, -1.0);
+    hands.wheel(over, -1.0);
+    assert_eq!(hands.text(), with("0.52"));
+    hands.wait(0.5);
+    hands.press("ctrl-z");
+    assert_eq!(hands.text(), with("0.56"));
+    hands.press("ctrl-z");
+    assert_eq!(hands.text(), SOURCE);
+}
+
+#[gpui::test]
+fn the_volume_of_what_came_back_is_heard(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    let song = hands.song();
+    hands.show("hat");
+    hands.click(1, 0);
+    hands.close();
+
+    let mut hands = Hands::open(&song, cx);
+    let mut ear = Ear::on(&mut hands);
+    assert_eq!(hands.says(), CAME_BACK);
+    let over = hands.track("lead").center() + point(px(30.0), px(0.0));
+    hands.wheel(over, 1.0);
+    hands.wait(0.5);
+    assert_eq!(ear.of("load").len(), 1);
+    // Without the notch it is heard too: it no longer waits.
+    hands.press("ctrl-z");
+    assert_eq!(ear.of("load").len(), 1);
+    assert_eq!(hands.says(), "");
+}
+
+/// In a narrow window, the sign and what plays are both inside.
+#[gpui::test]
+fn the_sign_fits_in_the_top_bar(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    let _ear = Ear::on(&mut hands);
+    hands.show("hat");
+    hands.click(1, 0);
+    hands.press("alt-s");
+    for width in [720.0, 930.0, 1280.0] {
+        hands.cx.simulate_resize(size(px(width), px(800.0)));
+        hands.cx.run_until_parked();
+        let mut bounds = |what| hands.cx.debug_bounds(what).unwrap();
+        let (state, sign) = (bounds("standing"), bounds("listening"));
+        let readout = bounds("readout");
+        assert!(state.right() <= sign.left() && sign.right() <= readout.left());
+        assert!(readout.right() <= px(width), "{width}");
+    }
+}
+
+#[gpui::test]
+fn the_wheel_over_the_name_in_the_panel(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    hands.show("hat");
+    let name = hands.middle("track name");
+    hands.wheel(name, -1.0);
+    let quieter = SOURCE.replace("(instrument \"hat\")", "(instrument \"hat\") (gain 0.48)");
+    assert_eq!(hands.text(), quieter);
+    // As at a wheel's pace, and typing after it is another action.
+    hands.show("hat");
+    hands.types("x");
+    hands.press("ctrl-z");
+    assert_eq!(hands.text(), quieter);
+    hands.press("ctrl-z");
+    assert_eq!(hands.text(), SOURCE);
+}
+
+#[gpui::test]
+fn a_gain_that_many_have_and_one_that_is_computed(cx: &mut TestAppContext) {
+    let song = folder().join("a.airs");
+    let source = r#"(tempo 120) (steps-per-bar 1)
+(define level 0.7)
+(track "a" (instrument "hat") (gain level) (steps "x"))
+(track "b" (instrument "hat") (gain level) (steps "x"))
+(track "c" (instrument "hat") (gain (* level 0.5)) (steps "x"))
+"#;
+    std::fs::write(&song, source).unwrap();
+    let mut hands = Hands::open(&song, cx);
+    let over = hands.track("b").center() + point(px(30.0), px(0.0));
+    hands.wheel(over, 1.0);
+    assert_eq!(hands.text(), source.replace("0.7", "0.72"));
+    assert_eq!(hands.says(), "the gain of a, b is 0.72");
+    let over = hands.track("c").center() + point(px(30.0), px(0.0));
+    hands.wheel(over, 1.0);
+    assert_eq!(hands.text(), source.replace("0.7", "0.72"));
+    assert!(hands.says().starts_with("the score computes that gain"));
+}
