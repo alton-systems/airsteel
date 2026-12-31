@@ -15,7 +15,8 @@ never destructive.
   repository. How is in [the last section](#how-it-was-measured).
 - What has no link and isn't measured is our reasoning.
 - **Nobody has listened yet.** The numbers say what was lost, not what sounds
-  good. The files for that are in `target/listen/`.
+  good. The files for that are kept beside his takes,
+  in `ouvir/`, not in the repository.
 
 ## In short
 
@@ -24,14 +25,14 @@ never destructive.
 | What is wrong with today's takes? | The capture. The voice is about 8 dB **under** a low, irregular rumble. No step that was tried brings all of it back |
 | Do speech denoisers harm singing? | Not the notes. In that rumble they are what helps most: notes found go from 0.50 to 0.65 |
 | What do they harm? | The sound of everything else. RNNoise erases a whistle (0.77 to 0.01), DeepFilterNet a guitar (0.88 to 0.18), and both lose mouth percussion **even in a clean take** (0.91 to 0.55 and 0.53) |
-| So what matters most? | Knowing the kind of sound before cleaning it. Today's classifier is right 74 times in 80 on clean sound, and hardly ever on percussion in that rumble |
+| So what matters most? | Knowing the kind of sound before cleaning it. It can be detected: with a small layer over today's classifier, 84% of takes are over 0.8 sure, and 1.3% of those wrong. The rest are asked |
 | The beat in the microphone? | airsteel knows what it played, so it can take it out afterwards, over the whole take: notes from 0.51 to 0.77, in a simulation. WebRTC's canceller makes them worse, 0.31 |
 | Which pitch tracker? | SwiftF0: as good as RMVPE on a voice, better on a whistle, 8 times as fast. Its training data is a [question](#questions-for-gabriel) |
 | Tuning by note? | Signalsmith Stretch, MIT: 31 cents off becomes 2, with 98% of the vibrato |
 
-The recommendation is **proposal B**: the kind is said, not guessed; the steps
-follow from it, written one by one in the score; and each runs only if a
-measurement says it is needed.
+The recommendation is **proposal B**: the kind is detected, and asked only when
+unsure; the steps follow from it, written one by one in the score; and each runs
+only if a measurement says it is needed.
 
 ## The three takes
 
@@ -120,27 +121,125 @@ through a simulated small loudspeaker in a simulated room:
 
 ## 1. Knowing what it is
 
-[CED-tiny](https://huggingface.co/mispeech/ced-tiny) (Apache-2.0), which
-`tools/transcribe` already uses. Its 527 sounds were put in four groups, and the
-loudest group wins:
+Gabriel wants this detected, not asked. **It can be, for most takes, with the
+classifier we already have and a small layer of our own over it.** When the layer
+is unsure, or the take mixes kinds, he is asked.
 
-| Right | Clean | In his noise, as loud | In his noise, 8 dB over it |
+### The classifiers
+
+[CED-tiny](https://huggingface.co/mispeech/ced-tiny) hears a second at a time and
+scores 527 sounds. Put in our four groups, with the loudest group winning, it is
+right on clean sound and not in his noise. So are the others. But the mistakes
+have a pattern: each one, in noise, leans the same way (CED to "instrument",
+YAMNet to "speech"). So a **small layer** was learnt over the scores: 44 numbers,
+from public recordings, that say what a voice or a percussion usually looks like
+*to this classifier*. It takes the sound as it is and after RNNoise.
+
+Wrong answers, for 452 takes of up to 8 s: 113 recordings, each clean and in three
+noises. The layer was always tested on people it hadn't learnt from.
+
+| | Weights | Loudest group | With the layer | Over 0.8 sure: how many, and how many of them wrong | 72 clips from elsewhere |
+|---|---|---|---|---|---|
+| **CED-tiny** | 6.7 MB | 20% | **4.2%** | **84%, 1.3%** | **72** |
+| EfficientAT mn04 | 4.1 MB | 22% | 6.0% | 78%, 2.6% | 72 |
+| EfficientAT mn10 | 20 MB | 27% | 6.2% | 79%, 2.0% | 71 |
+| PANNs MobileNetV2 | 21 MB | 28% | 6.6% | 75%, 2.4% | 72 |
+| YAMNet | 4.1 MB | 32% | 10.2% | 63%, 4.9% | 66 |
+
+They take 1 to 3 ms for each second heard, but for mn10: alone, a second makes it
+answer the same to everything, so it was given each one ten times over, in 24 ms.
+PANNs' largest, Cnn14 (327 MB), wasn't measured: its download came damaged, and
+the size already rules it out here.
+
+CED-tiny, one second at a time, clean and then in his noise as loud as the sound:
+
+| | Right, loudest group | Right, with the layer | How sure, typically |
 |---|---|---|---|
-| Voice | 40 of 40 | 36 of 40 | 25 of 40 |
-| Whistle (made by us) | 6 of 6 | 2 of 6 | 0 of 6 |
-| Mouth percussion | 22 of 28 | 4 of 28 | 2 of 28 |
-| Guitar | 6 of 6 | 6 of 6 | 6 of 6 |
+| Voice | 96%, 74% | 92%, 92% | 0.98, 0.95 |
+| Whistle | 81%, 50% | 97%, 93% | 1.00, 1.00 |
+| Mouth percussion | 72%, 32% | 93%, 94% | 1.00, 0.99 |
+| Instrument | 93%, 96% | 96%, 99% | 0.92, 0.96 |
 
-- In that noise nearly everything is "an instrument", so the 6 of 6 in the last
-  row means little.
-- On his own takes: the whistle is right. The voice is heard as "heart murmur",
-  and the percussion as "quack". After DeepFilterNet both are right, but that
-  same step makes the whistle unrecognisable.
-- **It goes round in a circle**: what cleans best depends on the kind, and the
-  kind is only heard once it is clean.
+A second alone is too sure of itself: over 0.8, up to 8% are wrong. **Decide by the
+take, or by a long stretch, never by a second.**
 
-He knows what he is about to record. One key says it. The classifier can then
-warn: "this sounds like a whistle".
+### His three takes
+
+| | Loudest group, as it is | With the layer | Seconds right | So |
+|---|---|---|---|---|
+| `voz` | instrument (heard as "heart murmur") | voice, 0.89 | 100% | chosen for him |
+| `assobio` | whistle | whistle, 1.00 | 100% | chosen for him |
+| `batida-boca` | instrument (heard as "quack") | **voice, 0.43: wrong** | 50% | **he is asked** |
+
+- With DeepFilterNet as a third way to hear it, the percussion comes out right, at
+  0.58, and he would still be asked. EfficientAT gets it right at 0.88, but is worse
+  on everybody else's. One take can't choose a model.
+- The layer learnt with the noise of his `voz` among others. Without it: voice,
+  0.70; whistle, 0.97; and percussion, right this time, at 0.40. So the voice would
+  be asked too.
+- **On his noise alone, with nobody performing, it says "instrument", 0.82 and
+  0.83 sure.** So first find out if somebody performed at all; only then what.
+
+### Two kinds in one take
+
+72 takes were made by joining two recordings: 48 of two kinds, 24 of the same.
+The best single cut is searched for, and kept if it explains the seconds clearly
+better than no cut.
+
+| | Clean | In his noise, as loud |
+|---|---|---|
+| Mixed takes noticed | 46 of 48 | 47 of 48 |
+| Both kinds right | 46 of 48 | 46 of 48 |
+| The cut is off by, typically | 0.4 s | 0.4 s |
+| Same kind twice, called mixed | 0 of 24 | 0 of 24 |
+
+- Of takes with one kind, 20 in 436 (5%) were called mixed.
+- His own, joined in pairs: `voz` and `assobio`, in either order, are right to
+  within half a second. With `batida-boca`, both kinds are found but the cut is 5 s
+  off.
+- So: **yes, per stretch, but as a proposal.** He sees the cut and can move it.
+  These joins are cleaner than life: one cut, 0.3 s of silence, 3 s or more of
+  each. Singing *while* tapping wasn't tried.
+
+### Licences
+
+| | Code | Weights | For us |
+|---|---|---|---|
+| CED | GPL-3.0, **no "or later"** | [Apache-2.0](https://huggingface.co/mispeech/ced-tiny) on Hugging Face; [CC BY 4.0](https://zenodo.org/records/8275347) on Zenodo | weights in, code out |
+| [YAMNet](https://github.com/tensorflow/models/tree/master/research/audioset/yamnet) | Apache-2.0 | the same repository links to them, with no licence of their own | in |
+| [PANNs](https://github.com/qiuqiangkong/audioset_tagging_cnn) | MIT | [CC BY 4.0](https://zenodo.org/records/3987831) | in |
+| [EfficientAT](https://github.com/fschmid56/EfficientAT) | MIT | releases of that repository, with no licence of their own | in |
+
+**CED can stay in `tools/transcribe`.**
+
+- The [code](https://github.com/RicherMans/CED) has the text of the GPL, version 3,
+  and no notice in any file that says "or later". By our rule that is GPL-3.0-only.
+- We don't use that code. `tools/transcribe` downloads one file, `model.onnx`, from
+  Hugging Face at a fixed revision, and that revision is marked Apache-2.0.
+- Its author was asked about just this difference and
+  [answered](https://github.com/RicherMans/CED/issues/27), on 2026-11-06, that the
+  repository is GPL-3.0 and Hugging Face is Apache-2.0, and that the weights may be
+  used even in a closed program. They ask for the paper or repository to be cited
+  and the Apache licence included. If we ever ship the file, that is what is due;
+  today it is downloaded.
+- What not to do: copy or port from that code without a decision, as for any
+  GPL-3.0-only project.
+- All four learnt from AudioSet, which is sound from YouTube. That is the same
+  question as [number 4](#questions-for-gabriel), and no choice here avoids it.
+
+### What to do
+
+1. **Is anybody performing?** The measure of step 0. If not, say so and stop.
+2. **CED-tiny and the layer, over the whole take.** 0.8 or more: the kind is chosen,
+   shown, and changed with one key. That is 84% of the takes measured, with 5 wrong
+   in 380.
+3. **Under 0.8: ask**, with the best guess first in the list.
+4. **Mixed: ask**, with the cut shown and each stretch already named.
+5. **In the score the kind is always written**, `(kind "voice")`, never "auto": a
+   newer classifier must not change an old song.
+
+0.8 was picked on these same recordings, so expect a little worse. A wrong kind
+costs a wrong cleaning, never the take: the original is kept.
 
 ## 2. Cleaning
 
@@ -402,8 +501,9 @@ to change one number he needs another form, and then there are two.
 
 **B**, in this order, each useful without the next:
 
-1. **Capture**: count-in, the original kept, the kind said, and a line that
-   compares the voice with the noise as soon as he stops.
+1. **Capture**: count-in, the original kept, a line that compares the
+   voice with the noise as soon as he stops, and the kind,
+   [detected or asked](#what-to-do).
 2. **Low cut, hum, loudness**, and the take as a track. No model yet.
 3. **RNNoise, for voices only.**
 4. **Tuning**, with Signalsmith Stretch, as a proposal.
@@ -414,11 +514,11 @@ to change one number he needs another form, and then there are two.
 1. **What was touching the microphone?** A cable, clothes, a fan, wind? One more
    take of each, with the microphone still, would tell how much of this chain is
    needed at all.
-2. **Which files sound right?** In `target/listen/`, start with these:
+2. **Which files sound right?** In `ouvir/`, start with these:
    `voz-1`, `-3`, `-4` and `-7`; `assobio-1` and `-4`; `batida-boca-1` and `-4`;
    `singer1-tuned-*` against `singer1-0`.
-3. **Is it fine to say the kind with a key** when recording, and be warned if it
-   sounds like another?
+3. **More of your mouth percussion**, a few takes with the microphone still. It is
+   the one kind of yours the classifier misses, and there is only one take.
 4. **Weights trained partly on non-commercial data**: are they in or out? In, we
    take SwiftF0. Out, Basic Pitch has the same problem, and would have to go too.
 5. **Loudspeakers or headphones** when you record? With headphones, step 5 isn't
@@ -449,6 +549,17 @@ each model 2. Times are for the whole step, some of them with files written in b
   and 0.1 s, a hit within 0.05 s.
 - **Basic Pitch learnt from GuitarSet**, so the guitar's figures flatter it. What
   compares the cleaners is the difference between rows.
+- **For the kinds**: all 40 of vocadito's recordings and the 28 improvisations of
+  AVP's own-sounds part; 10 of GuitarSet; 23 of
+  [Medley-solos-DB](https://zenodo.org/records/1344103) (CC BY 4.0: clarinet,
+  flute, piano, trumpet, violin); 6 whistles made by us and 6 real ones from
+  Wikimedia Commons. **Six is few**: whistles are the weakest part of this test. A
+  third of the noise was made, and is not his.
+- **From elsewhere**: a beatboxer and three singers from Wikimedia Commons, six
+  clips of each, clean and in his noise at two levels. Four people, not 72.
+- **The layer** is a logistic regression over the four groups and "an animal".
+  If it is built, it should learn without the two whistles that are CC BY-SA 3.0
+  (`Silbo.ogg`, `Whistle.ogg`), which the GPL doesn't accept, and with new ones.
 - **Few takes.** A difference of 0.02 or 0.03 between two cleaners means nothing.
   Those the text relies on are ten times that.
 - RNNoise is its `main` branch with model `0a8755f8`; DeepFilterNet, its 0.5.6
