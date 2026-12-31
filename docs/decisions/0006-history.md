@@ -52,6 +52,15 @@ song.airs
   written. One from a newer airsteel is left alone.
 - **One program at a time has a song's history.** In a second window the song
   opens, and undo there is only in memory.
+- **The lock is let go of when a song is closed**, and not left to the closing of
+  its file: a program that is being started at that moment has a copy of the
+  file, and would keep the lock with it. The lock has the number of who holds
+  it. If that program is dead, the next one waits for up to two seconds for its
+  last write to end; if it is alive, for 0.3 s, since one that was just killed
+  may not have died yet.
+- **The log has the text before the song's file does.** Killed in between, a file
+  ahead of its log would look like something else wrote it. So a save waits for
+  the log, up to two seconds if the disk doesn't answer.
 - **Nothing of the person is in it**: no setting of their Git is read. The author
   is `Person` or `Outside`, at an address that can't exist.
 

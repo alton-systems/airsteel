@@ -5,7 +5,7 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use airsteel_history::{Found, History};
@@ -36,6 +36,7 @@ fn child() {
         }
         writeln!(out, "typed {letters}").unwrap();
         if letters % 25 == 0 {
+            history.saving();
             let new = song.with_extension("new");
             fs::write(&new, history.text()).unwrap();
             fs::rename(new, &song).unwrap();
@@ -45,17 +46,21 @@ fn child() {
     }
 }
 
-/// Runs the child for a while and kills it. When each letter was typed, and
-/// when it was killed.
-fn run(song: &Path, time: Duration) -> (Vec<(usize, Instant)>, Instant) {
-    let mut child = Command::new(std::env::current_exe().unwrap())
+fn start(song: &Path) -> Child {
+    Command::new(std::env::current_exe().unwrap())
         .args(["child", "--exact", "--nocapture"])
         .env("PATH", "")
         .env(SONG, song)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap();
+        .unwrap()
+}
+
+/// Runs the child for a while and kills it. When each letter was typed, and
+/// when it was killed.
+fn run(song: &Path, time: Duration) -> (Vec<(usize, Instant)>, Instant) {
+    let mut child = start(song);
     let lines = BufReader::new(child.stderr.take().unwrap()).lines();
     let reader = std::thread::spawn(move || {
         let lines = lines.map_while(Result::ok);
@@ -127,4 +132,23 @@ fn killed_at_any_moment() {
         "{}",
         String::from_utf8_lossy(&git.stderr)
     );
+}
+
+/// Killed, but nobody waited for it to be dead.
+#[test]
+fn killed_and_opened_at_once() {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("history-at-once");
+    for round in 0..20 {
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let song = folder.join("song.airs");
+        let mut child = start(&song);
+        let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+        assert!(lines.any(|line| line.unwrap() == "typed 5"));
+        child.kill().unwrap();
+        let on_disk = fs::read_to_string(&song).unwrap_or_default();
+        let (history, _) = History::open(&song, &on_disk);
+        assert_eq!(history.trouble(), None, "round {round}");
+        child.wait().unwrap();
+    }
 }

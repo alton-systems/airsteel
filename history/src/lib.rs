@@ -21,14 +21,15 @@
 
 #![forbid(unsafe_code)]
 
+mod lock;
 mod log;
 mod undo;
 mod versions;
 mod writer;
 
-use std::fs::{self, DirBuilder, File};
+use std::fs::{self, DirBuilder};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -37,11 +38,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub use undo::{Change, Who};
 pub use versions::Version;
 
+use lock::Lock;
 use log::Log;
 use undo::{Entry, Undo};
 use writer::{Job, Writer};
 
-/// How long closing a song, or listing its versions, waits for the disk.
+/// How long closing a song, saving it, or listing its versions, waits for the disk.
 const PATIENCE: Duration = Duration::from_secs(2);
 
 /// What opening a song found.
@@ -198,6 +200,19 @@ impl History {
         Some(change)
     }
 
+    /// The text is about to be written to the song's file. The log has to have
+    /// it first: killed in between, a file that is ahead of its log looks like
+    /// something else wrote it. Waits for the thread that writes, but not for
+    /// ever.
+    pub fn saving(&self) {
+        let (written, wait) = mpsc::channel();
+        self.send(Job::Tell {
+            written,
+            sync: false,
+        });
+        let _ = wait.recv_timeout(PATIENCE);
+    }
+
     /// The text was written to the song's file. It becomes a version, if it
     /// isn't the last one's.
     pub fn saved(&mut self) {
@@ -224,7 +239,10 @@ impl History {
     /// away from the window's thread.
     pub fn versions(&self) -> impl FnOnce() -> io::Result<Vec<Version>> + Send + use<> {
         let (written, wait) = mpsc::channel();
-        self.send(Job::Tell(written));
+        self.send(Job::Tell {
+            written,
+            sync: true,
+        });
         let repository = self.repository();
         move || {
             let _ = wait.recv_timeout(PATIENCE);
@@ -315,11 +333,11 @@ fn folder(song: &Path) -> PathBuf {
 
 /// Locks a song's folder and reads its log, if there are any. The log is left
 /// ready to be added to.
-fn open_folder(folder: &Path, now: u64) -> io::Result<(Option<File>, Option<log::Read>)> {
+fn open_folder(folder: &Path, now: u64) -> io::Result<(Option<Lock>, Option<log::Read>)> {
     if !folder.is_dir() {
         return Ok((None, None));
     }
-    let lock = lock(folder)?;
+    let lock = Lock::take(folder)?;
     let path = folder.join("undo.jsonl");
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
@@ -341,21 +359,6 @@ fn open_folder(folder: &Path, now: u64) -> io::Result<(Option<File>, Option<log:
         }
     }
     Ok((Some(lock), read))
-}
-
-/// One program at a time: two logs in one file would be neither. The system
-/// lets go of it by itself if the program is killed.
-fn lock(folder: &Path) -> io::Result<File> {
-    let mut options = File::options();
-    options.write(true).create(true).truncate(false).mode(0o600);
-    let file = options.open(folder.join("lock"))?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(fs::TryLockError::WouldBlock) => {
-            Err(io::Error::other("the song is open in another window"))
-        }
-        Err(fs::TryLockError::Error(error)) => Err(error),
-    }
 }
 
 /// Makes a song's folder, readable by nobody else: what was deleted from the
