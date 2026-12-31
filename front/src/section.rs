@@ -208,6 +208,7 @@ impl Arrangement {
             track.fields.push(Field {
                 name: name.into(),
                 value: Value::Pattern(pattern),
+                at: None,
             });
         }
         Ok(song)

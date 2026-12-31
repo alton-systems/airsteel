@@ -103,6 +103,13 @@ The survey's risk, tried first with 1000 versions of `examples/tamborzao.airs`:
 - **Trouble is said once.** The studio asks a second after an action, and no more
   once it has said it.
 
+### What is kept beside it
+
+Solo and mute are how one listens, so they are in no version and no undo. They
+are in the same folder, in `aside.json`, which is written whole each time. It is
+only for the next time that the song is opened: without it, or with one that
+can't be read, every track is heard.
+
 ## Not known
 
 - A song that is renamed or moved without its `.airsteel/` starts a new history.

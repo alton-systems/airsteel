@@ -105,6 +105,8 @@ pub struct RawTrack {
     pub name: String,
     pub fields: Vec<RawField>,
     pub form: Form,
+    /// The bytes of its `(track ...)`.
+    pub at: Option<Range<usize>>,
 }
 
 /// Where something was made, for an error in it.
@@ -404,7 +406,14 @@ impl Reading<'_> {
             path.pop();
             fields.push(RawField { name, values });
         }
-        self.evaluated.tracks.push(RawTrack { name, fields, form });
+        let at = self.call(serial).at.clone();
+        let track = RawTrack {
+            name,
+            fields,
+            form,
+            at,
+        };
+        self.evaluated.tracks.push(track);
         Ok(())
     }
 
