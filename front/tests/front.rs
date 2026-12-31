@@ -125,6 +125,35 @@ fn it_prints_as_one_would_write_it() {
 }
 
 #[test]
+fn a_latency_is_measured_or_clapped_or_set() {
+    for (args, says) in [
+        (
+            &["latency", "--set", "soon"][..],
+            "--set must be milliseconds",
+        ),
+        (&["latency", "--set", "nan"], "--set must be milliseconds"),
+        (&["latency", "--set"], "--set must be milliseconds"),
+        (&["latency", "--set", "2000"], "from -1000 to 1000"),
+        (
+            &["latency", "--tap", "--set", "37"],
+            "either --tap or --set",
+        ),
+        (&["record", "a.airs", "--tap"], "are for latency"),
+        (&["play", "a.airs", "--set", "-3.5"], "are for latency"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_airsteel"))
+            .args(args)
+            .output()
+            .unwrap();
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            out.status.code() == Some(2) && said.contains(says),
+            "{args:?}: {said}"
+        );
+    }
+}
+
+#[test]
 fn the_command_prints_it() {
     let run = |file: &Path| {
         let out = Command::new(env!("CARGO_BIN_EXE_airsteel"))

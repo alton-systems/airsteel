@@ -9,6 +9,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use airsteel_engine::input::{Input, Inputs, Open};
+use airsteel_engine::latency;
 use airsteel_engine::link::{Callback, link};
 use airsteel_engine::program::Program;
 use airsteel_engine::protocol::Reply;
@@ -230,6 +231,26 @@ fn without_the_measured_latency_it_is_late_by_it() {
     studio.record(0, 1, Some(4), Place::Memory);
     let found = onsets(&studio.taken().samples, 1_000);
     assert!(found[0].abs_diff(240) <= 3, "{found:?}");
+}
+
+/// Somebody who claps with what they hear, exactly, is as late as the way there
+/// and back that the system doesn't tell.
+#[test]
+fn claps_along_tell_what_is_not_known() {
+    for (rate, untold) in [(48_000, 37.0), (44_100, -4.0)] {
+        let around = 60 * rate as usize / 1_000;
+        let (mut room, _) = Room::new(rate, around, untold, (256, 1024));
+        let (ears, heard) = ears(Channels::One(2), 2, rate).unwrap();
+        room.ears = ears;
+        let recorder = Recorder::new(heard, rate, 0.0);
+        let mut studio = Studio::new(rate, "tempo = 90\nsteps_per_bar = 3", (room, recorder));
+        studio.rig.controller.load(latency::clap_program()).unwrap();
+        studio.record(0, latency::CLAP_BARS, None, Place::Memory);
+        let claps = latency::claps(&studio.taken().samples, rate).unwrap();
+        // The clicks themselves come back, and start in a few milliseconds.
+        assert!((claps.ms - untold).abs() <= 2.0, "{untold}: {claps:?}");
+        assert_eq!(claps.near, latency::Claps::ASKED);
+    }
 }
 
 /// Bar n of four has n clicks, which says what was recorded.

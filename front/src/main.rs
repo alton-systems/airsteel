@@ -26,10 +26,12 @@ airsteel plays scores written in Ashilla.
       play it and record over it, from --bar on, after a bar that counts in; a
       .toml score too. Without -o it is a new file in gravacoes/, beside the
       score; without --bars it goes on until Ctrl+C
-  airsteel latency [--input N]
+  airsteel latency [--input N] [--tap | --set MS]
       measure how late a sound comes back, so that takes are in time: with the
       microphone at the loudspeaker, or a cable from an output to the input.
-      Once for each input and output
+      Once for each input and output. If the device cancels its own echo, --tap
+      estimates it from you clapping along to a click, and --set keeps a number
+      you know
 
   --force-quantum makes PipeWire work in blocks of the same size as the
   buffer. It changes them for every program while it plays.
@@ -59,6 +61,7 @@ enum Command {
     Latency {
         input: Option<String>,
         buffer: Option<u32>,
+        how: record::How,
         force_quantum: bool,
     },
 }
@@ -93,10 +96,11 @@ fn main() -> ExitCode {
         Ok(Command::Latency {
             input,
             buffer,
+            how,
             force_quantum,
         }) => {
             prepare(buffer, force_quantum);
-            record::latency(input.as_deref(), buffer)
+            record::latency(input.as_deref(), buffer, how)
         }
         Ok(Command::Render { score, out, bars }) => save(&score, &out, bars),
         Ok(Command::Expand { score }) if is_toml(&score) => Err(format!(
@@ -168,6 +172,7 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Command, 
     let (mut buffer, mut force_quantum) = (None, false);
     let (mut out, mut bars) = (None, None);
     let (mut input, mut bar, mut count_in) = (None, None, None);
+    let mut how = None;
     let mut words = Vec::new();
     while let Some(arg) = args.next() {
         let mut number = |min: u32, max: u32| {
@@ -192,6 +197,16 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Command, 
                     _ => return Err("--count-in is click or score".into()),
                 });
             }
+            Some("--tap" | "--set") if how.is_some() => {
+                return Err("either --tap or --set, once".into());
+            }
+            Some("--tap") => how = Some(record::How::Claps),
+            Some("--set") => {
+                let ms = args.next().and_then(|n| n.to_str()?.parse().ok());
+                let ms = ms.filter(|ms: &f64| (-1000.0..=1000.0).contains(ms));
+                let ms = ms.ok_or("--set must be milliseconds, from -1000 to 1000")?;
+                how = Some(record::How::Hand(ms));
+            }
             Some("--force-quantum") => force_quantum = true,
             Some(flag) if flag.starts_with('-') => return Err(format!("unknown option {flag}")),
             _ => words.push(arg),
@@ -205,6 +220,9 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Command, 
         words.first().and_then(|w| w.to_str()),
         &words[1.min(words.len())..],
     ) {
+        (Some("record" | "render"), _) if how.is_some() => {
+            Err("--tap and --set are for latency".into())
+        }
         (Some("record"), [score]) => Ok(Command::Record {
             score: score.to_path_buf(),
             options: record::Options {
@@ -227,8 +245,10 @@ fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Command, 
         (Some("latency"), []) => Ok(Command::Latency {
             input,
             buffer,
+            how: how.unwrap_or(record::How::Loopback),
             force_quantum,
         }),
+        _ if how.is_some() => Err("--tap and --set are for latency".into()),
         _ if input.is_some() => Err("--input is for record and latency".into()),
         (Some("play"), [score]) => Ok(Command::Play {
             score: score.to_path_buf(),

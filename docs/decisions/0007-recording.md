@@ -35,6 +35,21 @@ was read and measured first is in [`recording.md`](../research/recording.md).
 - A take can't be played from the score yet, but for one short enough to be a
   sample: up to 64 MiB, some 7 minutes in mono.
 
+## Amendment, 2026-12-31: where the loopback can't work
+
+The author's USB headset, one made for calls, records well, and yet the test
+sound never comes back: it most likely cancels its own echo. So there are two
+more ways to the same number, and the file says which one it is from (`by`):
+
+- **Set by hand**: `airsteel latency --set 37`.
+- **Estimated from claps**: `--tap` plays 24 clicks at 100 BPM. The first 8 are
+  to find the beat, and of the 16 after them it takes the middle of the claps
+  that are clear and within 40 ms of each other's middle. It gives no number if
+  those are fewer than 10.
+
+The loopback stays the way to prefer. People tend to clap a little before the
+click, so the estimate is a little low, and nothing here corrects it.
+
 ## What was measured
 
 On the author's laptop, a Core i7-13620H with PipeWire 1.6.12, through a virtual

@@ -85,6 +85,14 @@ cargo run --release -p airsteel -- record song.airs --input 1 --bars 4
   nothing else sounding. The number is kept in `~/.config/airsteel/latency.toml`.
   Measure again if takes sound late: a USB interface may change it when it is
   plugged in again.
+- **If it says that the sound didn't come back**, the device may cancel its own
+  echo, as USB headsets made for calls do. Then `latency --input 1 --tap` plays a
+  click for you to clap along to, and takes the middle one of 16 claps. That is
+  an estimate, and usually a little low, since people tend to clap early: prefer
+  the first way wherever it works.
+- **If you know the number**, `latency --input 1 --set 37` keeps it. It is how
+  many milliseconds late a take is when none is kept. `inputs` tells where each
+  number is from: measured, estimated from claps, or set by hand.
 - **A take starts on its bar**, the first or `--bar 5`, and its file starts there
   too. One bar counts in: a click, or the score with `--count-in score`.
 - Without `--bars` it goes on until Ctrl+C, which keeps all there is.

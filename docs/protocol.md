@@ -57,8 +57,8 @@ no difference. An older engine answers them with an `error`, and refuses a
 
 A take is a WAV file of 24 bits, at the engine's rate, mono or stereo. Its
 first frame is the first of the bar, as the score has it: the way out and back
-is taken out, with the latency that was measured by `airsteel latency` if it
-was. It is never written over another, and is read-only once it ends.
+is taken out, with the latency that `airsteel latency` keeps for them, if it
+does. It is never written over another, and is read-only once it ends.
 
 While there is a take, `arm`, `disarm` and another `record` are refused: until
 its `take` comes. A `load` is taken as ever, and `mute` and `gain` too: they
