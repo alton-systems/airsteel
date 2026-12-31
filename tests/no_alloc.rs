@@ -4,8 +4,13 @@
 
 mod common;
 
+use std::num::NonZeroU32;
+
+use airsteel_engine::program::Program;
 use airsteel_engine::realtime::AudioThread;
+use airsteel_engine::recorder::{Channels, ears};
 use airsteel_engine::score::{Tempo, Tracks};
+use airsteel_engine::sequencer::Take;
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use common::{Rig, wav};
 
@@ -67,6 +72,16 @@ fn the_callback_never_allocates() {
                 rig.controller.mute(None, Tracks::default()).unwrap();
                 rig.controller.gain(None, 4, 0.7).unwrap();
             }
+            // Counted in by a click, which is retired at the bar, or not; it
+            // ends by itself, or is cut by the next.
+            10 => rig
+                .controller
+                .record(Take {
+                    bar: 3,
+                    bars: NonZeroU32::new(round / 12 % 3),
+                    click: (round % 24 == 10).then(|| Box::new(Program::click(4))),
+                })
+                .unwrap(),
             7 if round % 5 == 0 => rig.controller.stop().unwrap(),
             9 => {
                 // The last handles on some samples are now the voices'.
@@ -104,6 +119,20 @@ fn nor_with_other_devices() {
         }
     });
     assert!(mono.iter().any(|s| *s != 0) && quad.iter().any(|s| *s != 0));
+}
+
+/// The other callback, of an input, read by nobody for a time.
+#[test]
+fn nor_does_an_input() {
+    let (mut ears, heard) = ears(Channels::Pair(1, 3), 4, 48_000).unwrap();
+    let block = [0.1; 4 * 1024];
+    assert_no_alloc(|| {
+        for i in 0..600 {
+            ears.hear(&block, i * 21_333_333);
+        }
+    });
+    drop(heard);
+    assert_no_alloc(|| ears.hear(&block, 0));
 }
 
 /// What `device.rs` does in its first callback.

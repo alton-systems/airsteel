@@ -12,6 +12,7 @@ use rtrb::{Consumer, RingBuffer};
 use crate::link::{Controller, link};
 use crate::pipewire::{self, Asked};
 use crate::realtime::AudioThread;
+use crate::timeline::Stamp;
 
 /// Frames per callback, when the device lets us choose. Enough for a score
 /// that plays by itself; the README says when to ask for fewer.
@@ -31,6 +32,10 @@ pub struct Output {
     pub pipewire: Option<Asked>,
     meters: Arc<Meters>,
     faults: Consumer<ErrorKind>,
+    /// When what was rendered is heard, by [`Self::clock`].
+    heard: Consumer<Stamp>,
+    /// What the nanoseconds of a [`Stamp`] are counted from.
+    pub clock: Instant,
     pulse: Pulse,
 }
 
@@ -43,9 +48,21 @@ struct Meters {
     worst_latency_us: AtomicU32,
 }
 
+/// The way to the speakers. By name, since what cpal takes by itself changes
+/// with what it was built with, and `input.rs` needs its PulseAudio side.
+#[cfg(target_os = "linux")]
+fn host() -> Result<cpal::Host, String> {
+    cpal::host_from_id(cpal::HostId::Alsa).map_err(|e| format!("ALSA: {e}"))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn host() -> Result<cpal::Host, String> {
+    Ok(cpal::default_host())
+}
+
 /// Opens the default device and starts it, silent until told to play.
 pub fn open(buffer: Option<u32>) -> Result<(Output, Controller), String> {
-    let device = cpal::default_host()
+    let device = host()?
         .default_output_device()
         .ok_or("no audio output device")?;
     let supported = device
@@ -69,6 +86,8 @@ pub fn open(buffer: Option<u32>) -> Result<(Output, Controller), String> {
     let meters = Arc::new(Meters::default());
     let (mut faults_in, faults) = RingBuffer::new(16);
     let (mut thread_in, mut thread) = RingBuffer::new(1);
+    let (mut heard_in, heard) = RingBuffer::new(4096);
+    let clock = Instant::now();
 
     // cpal calls this one from the audio thread too.
     let on_error = {
@@ -81,15 +100,21 @@ pub fn open(buffer: Option<u32>) -> Result<(Output, Controller), String> {
             }
         }
     };
-    let measure = {
+    let mut measure = {
         let meters = meters.clone();
-        move |info: &OutputCallbackInfo| {
+        move |info: &OutputCallbackInfo, frame: u64| {
+            let now = clock.elapsed();
             meters.callbacks.fetch_add(1, Ordering::Relaxed);
             let time = info.timestamp();
             let latency = time.playback.saturating_duration_since(time.callback);
             let us = u32::try_from(latency.as_micros()).unwrap_or(u32::MAX);
             meters.latency_us.store(us, Ordering::Relaxed);
             meters.worst_latency_us.fetch_max(us, Ordering::Relaxed);
+            // Nobody reads them but to record.
+            let _ = heard_in.push(Stamp {
+                frame,
+                nanos: (now + latency).as_nanos() as i64,
+            });
         }
     };
     let mut introduced = false;
@@ -107,7 +132,7 @@ pub fn open(buffer: Option<u32>) -> Result<(Output, Controller), String> {
                 config,
                 move |out: &mut [$sample], info: &OutputCallbackInfo| {
                     introduce();
-                    measure(info);
+                    measure(info, callback.frame());
                     callback.fill(out, channels);
                 },
                 on_error,
@@ -145,6 +170,8 @@ pub fn open(buffer: Option<u32>) -> Result<(Output, Controller), String> {
         pipewire: pipewire::asked(),
         meters,
         faults,
+        heard,
+        clock,
         pulse: Pulse::new(Instant::now()),
     };
     Ok((output, controller))
@@ -218,10 +245,29 @@ pub struct Fault {
     pub fatal: bool,
 }
 
+impl Fault {
+    pub(crate) fn of(device: &str, kind: ErrorKind) -> Self {
+        Self {
+            message: format!("{device}: {}", cpal::Error::new(kind)),
+            fatal: matches!(
+                kind,
+                ErrorKind::DeviceNotAvailable
+                    | ErrorKind::StreamInvalidated
+                    | ErrorKind::HostUnavailable
+            ),
+        }
+    }
+}
+
 impl Output {
     /// Underruns since the last call.
     pub fn take_xruns(&self) -> u32 {
         self.meters.xruns.swap(0, Ordering::Relaxed)
+    }
+
+    /// The next frame it is known of when it is heard.
+    pub fn next_heard(&mut self) -> Option<Stamp> {
+        self.heard.pop().ok()
     }
 
     pub fn next_fault(&mut self) -> Option<Fault> {
@@ -237,15 +283,7 @@ impl Output {
             });
         }
         let kind = self.faults.pop().ok()?;
-        Some(Fault {
-            message: format!("the audio device: {}", cpal::Error::new(kind)),
-            fatal: matches!(
-                kind,
-                ErrorKind::DeviceNotAvailable
-                    | ErrorKind::StreamInvalidated
-                    | ErrorKind::HostUnavailable
-            ),
-        })
+        Some(Fault::of("the audio device", kind))
     }
 
     /// From rendering a frame to the device playing it, as the device

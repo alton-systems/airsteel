@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::pipewire::Asked;
+use crate::recorder::Channels;
 use crate::score::{Score, Tempo, Tracks, gain};
 
 pub const VERSION: u64 = 1;
@@ -38,6 +39,42 @@ pub enum Request {
         gain: f32,
         id: Option<u64>,
     },
+    /// What there is to record from.
+    Inputs,
+    /// Opens an input, or the system's own.
+    Arm {
+        input: Option<String>,
+        channels: Channels,
+    },
+    Disarm,
+    Record {
+        /// Where the take starts, from 1.
+        bar: NonZeroU32,
+        /// How long it is. Without it, until a stop.
+        bars: Option<NonZeroU32>,
+        count_in: CountIn,
+        /// What the takes are named after.
+        song: String,
+    },
+}
+
+/// What plays in the bar before a take.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CountIn {
+    #[default]
+    Click,
+    Score,
+}
+
+/// One of the devices to record from.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct InputReply {
+    pub id: String,
+    pub name: String,
+    pub channels: u16,
+    pub default: bool,
+    pub latency_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -64,6 +101,23 @@ pub enum Reply {
     Xrun {
         count: u32,
     },
+    Inputs {
+        inputs: Vec<InputReply>,
+    },
+    Armed {
+        input: String,
+        channels: Vec<u16>,
+        latency_ms: Option<f64>,
+    },
+    Recording {
+        file: String,
+    },
+    Take {
+        file: Option<String>,
+        seconds: f64,
+        peak: f32,
+        slip_ms: f64,
+    },
 }
 
 #[derive(Deserialize)]
@@ -89,6 +143,19 @@ enum RawRequest {
         track: usize,
         gain: f64,
         id: Option<u64>,
+    },
+    Inputs {},
+    Arm {
+        input: Option<String>,
+        channels: Option<Vec<u16>>,
+    },
+    Disarm {},
+    Record {
+        bar: Option<NonZeroU32>,
+        bars: Option<NonZeroU32>,
+        #[serde(default)]
+        count_in: CountIn,
+        song: Option<String>,
     },
 }
 
@@ -132,6 +199,23 @@ impl Request {
                     let gain = gain(value)?;
                     Self::Gain { track, gain, id }
                 }
+                RawRequest::Inputs {} => Self::Inputs,
+                RawRequest::Arm { input, channels } => Self::Arm {
+                    input,
+                    channels: Channels::new(channels.as_deref().unwrap_or(&[1]))?,
+                },
+                RawRequest::Disarm {} => Self::Disarm,
+                RawRequest::Record {
+                    bar,
+                    bars,
+                    count_in,
+                    song,
+                } => Self::Record {
+                    bar: bar.unwrap_or(NonZeroU32::MIN),
+                    bars,
+                    count_in,
+                    song: song.unwrap_or_else(|| "take".into()),
+                },
             },
         )
     }
@@ -216,6 +300,22 @@ mod tests {
             parse(&load),
             Ok(Request::Load { bar: Some(bar), .. }) if bar.get() == 9
         ));
+        assert_eq!(
+            parse(r#"{"v":1,"type":"arm"}"#),
+            Ok(Request::Arm {
+                input: None,
+                channels: Channels::One(1)
+            })
+        );
+        assert_eq!(
+            parse(r#"{"v":1,"type":"record"}"#),
+            Ok(Request::Record {
+                bar: NonZeroU32::MIN,
+                bars: None,
+                count_in: CountIn::Click,
+                song: "take".into()
+            })
+        );
     }
 
     #[test]
@@ -236,6 +336,11 @@ mod tests {
                 "no track 64",
             ),
             (r#"{"v":1,"type":"gain","track":0,"gain":2.1}"#, "gain"),
+            (r#"{"v":1,"type":"arm","channels":[]}"#, "one channel"),
+            (r#"{"v":1,"type":"arm","channels":[0]}"#, "one channel"),
+            (r#"{"v":1,"type":"arm","channels":[2,2]}"#, "different"),
+            (r#"{"v":1,"type":"record","bar":0}"#, "nonzero"),
+            (r#"{"v":1,"type":"record","count_in":"drum"}"#, "drum"),
             (
                 r#"{"v":1,"type":"load","score":{"tempo":120}}"#,
                 "steps_per_bar",
