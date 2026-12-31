@@ -424,6 +424,7 @@ impl Player {
                     } => {
                         heard.notes.push((frame, track, note.pitch));
                     }
+                    _ => {}
                 });
             self.controller.free_retired();
         }

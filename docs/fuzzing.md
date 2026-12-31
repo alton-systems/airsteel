@@ -14,8 +14,8 @@ give either an error with a message or a score. The score then has to play.
 ## The scheduler
 
 A seed makes a session: up to a few hundred **actions**, each a `load`
-of a made-up score, a `play`, a `stop`, a `tempo`, a `mute`, a `gain`, or one callback of so
-many frames. The frames are the only clock. They go through the engine's
+of a made-up score, a `play`, a `stop`, a `tempo`, a `mute`, a `gain`, a `record`, or one
+callback of so many frames. The frames are the only clock. They go through the engine's
 real queues and callback, and a second scheduler, written in the test as
 simply as possible, says what should have happened:
 
@@ -27,6 +27,7 @@ simply as possible, says what should have happened:
 | at most 64 voices sound, and none 11 ms or so after a stop |
 | every sample of the output is a number from -1 to 1 |
 | the steps reported are the steps played, each with the id of its score |
+| a take starts one bar after it is asked for, at its bar, lasts as long as it should, and is told with its exact frames |
 | every program sent comes back to be freed, once |
 | a full command queue refuses, and only a full one |
 

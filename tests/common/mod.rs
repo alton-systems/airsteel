@@ -60,7 +60,7 @@ impl Rig {
                 Happening::Step {
                     frame, bar, step, ..
                 } => Some((frame, bar, step)),
-                Happening::Note { .. } => None,
+                _ => None,
             })
             .collect()
     }

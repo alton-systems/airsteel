@@ -5,7 +5,7 @@
 use crate::clock::StepTime;
 use crate::program::{Program, ProgramTrack};
 use crate::score::{MAX_TRACKS, Note, Swing, Tempo, Tracks};
-use crate::sequencer::{Retired, Sequencer};
+use crate::sequencer::{Retired, Sequencer, Take};
 use crate::voice::VoicePool;
 
 pub struct Engine {
@@ -57,6 +57,15 @@ pub enum Happening {
         bar: u64,
         step: u32,
         swapped: bool,
+        /// Of the click that counts a take in, and not of a score.
+        click: bool,
+    },
+    /// A take starts, or ends, with this frame.
+    TakeStarts {
+        frame: u64,
+    },
+    TakeEnds {
+        frame: u64,
     },
     Note {
         frame: u64,
@@ -86,10 +95,30 @@ impl Engine {
     }
 
     pub fn stop(&mut self) -> Retired {
+        self.silence();
+        self.sequencer.stop()
+    }
+
+    /// Stops whatever plays, and starts to count a take in.
+    pub fn record(&mut self, take: Take) -> Retired {
+        self.silence();
+        self.sequencer.record(take)
+    }
+
+    fn silence(&mut self) {
         self.voices.stop();
         self.waiting = [None; MAX_TRACKS];
         self.rolls = [None; MAX_TRACKS];
-        self.sequencer.stop()
+    }
+
+    /// Whether a take is counted in, or recorded.
+    pub fn has_take(&self) -> bool {
+        self.sequencer.has_take()
+    }
+
+    /// The frame that is rendered next, counted since the engine was made.
+    pub fn frame(&self) -> u64 {
+        self.frame
     }
 
     pub fn set_tempo(&mut self, tempo: Tempo) {
@@ -128,6 +157,10 @@ impl Engine {
         out.fill([0.0; 2]);
         let mut rest = &mut *out;
         while !rest.is_empty() {
+            if self.sequencer.take_is_over() {
+                watch(Happening::TakeEnds { frame: self.frame });
+                retire(self.stop());
+            }
             if self.sequencer.frames_to_step() == Some(0) {
                 retire(self.start_step(&mut watch));
             }
@@ -163,16 +196,20 @@ impl Engine {
         let Some(start) = self.sequencer.start_step() else {
             return Retired(None);
         };
+        if start.take_starts {
+            watch(Happening::TakeStarts { frame: self.frame });
+        }
         watch(Happening::Step {
             frame: self.frame,
             id: self.sequencer.program().and_then(|p| p.id),
             bar: start.bar,
             step: start.step,
             swapped: start.swapped,
+            click: start.click,
         });
         let id = self.sequencer.program().and_then(|p| p.id);
         let tracks = self.sequencer.program().map_or(&[][..], |p| &p.tracks);
-        if start.swapped || start.steps_since_start == 0 {
+        if start.swapped || start.first {
             self.voices.new_program(id, tracks);
         }
         self.voices.step(&start.time);

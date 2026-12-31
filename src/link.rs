@@ -7,13 +7,14 @@ use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use crate::engine::{Engine, Happening};
 use crate::program::Program;
 use crate::score::{Tempo, Tracks};
-use crate::sequencer::Retired;
+use crate::sequencer::{Retired, Take};
 
 const COMMANDS: usize = 64;
 /// One callback can take every command waiting, even if each retires a
 /// program, and still have the room `take_commands` asks for.
 const RETIRED: usize = COMMANDS + 2;
 const STEPS: usize = 1024;
+const MARKS: usize = 256;
 /// Frames rendered at a time, whatever size the device asks for.
 const BLOCK: usize = 256;
 
@@ -21,6 +22,7 @@ enum Command {
     Load(Box<Program>),
     Play,
     Stop,
+    Record(Take),
     Tempo(Tempo),
     Mute(Option<u64>, Tracks),
     Gain(Option<u64>, usize, f32),
@@ -44,9 +46,19 @@ pub struct Step {
     pub step: u32,
 }
 
+/// Where a take is, in frames since the engine was made: `Starts` with its
+/// first, and `Ends` with the one after its last. One that is stopped while it
+/// is counted in only ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Starts(u64),
+    Ends(u64),
+}
+
 pub struct Controller {
     commands: Producer<Command>,
     steps: Consumer<Step>,
+    marks: Consumer<Mark>,
     retired: Consumer<Box<Program>>,
 }
 
@@ -54,6 +66,7 @@ pub struct Callback {
     engine: Engine,
     commands: Consumer<Command>,
     steps: Producer<Step>,
+    marks: Producer<Mark>,
     retired: Producer<Box<Program>>,
     block: Box<[[f32; 2]; BLOCK]>,
 }
@@ -61,17 +74,20 @@ pub struct Callback {
 pub fn link(sample_rate: u32) -> (Controller, Callback) {
     let (commands_in, commands_out) = RingBuffer::new(COMMANDS);
     let (steps_in, steps_out) = RingBuffer::new(STEPS);
+    let (marks_in, marks_out) = RingBuffer::new(MARKS);
     let (retired_in, retired_out) = RingBuffer::new(RETIRED);
     (
         Controller {
             commands: commands_in,
             steps: steps_out,
+            marks: marks_out,
             retired: retired_out,
         },
         Callback {
             engine: Engine::new(sample_rate),
             commands: commands_out,
             steps: steps_in,
+            marks: marks_in,
             retired: retired_in,
             block: Box::new([[0.0; 2]; BLOCK]),
         },
@@ -90,6 +106,12 @@ impl Controller {
 
     pub fn stop(&mut self) -> Result<(), Busy> {
         self.send(Command::Stop)
+    }
+
+    /// Starts again: a bar counts in, and then the take. A [`Mark`] tells the
+    /// frame it starts on, and another where it ends.
+    pub fn record(&mut self, take: Take) -> Result<(), Busy> {
+        self.send(Command::Record(take))
     }
 
     pub fn tempo(&mut self, tempo: Tempo) -> Result<(), Busy> {
@@ -114,6 +136,11 @@ impl Controller {
     /// The next step that started.
     pub fn next_step(&mut self) -> Option<Step> {
         self.steps.pop().ok()
+    }
+
+    /// The next take that started or ended.
+    pub fn next_mark(&mut self) -> Option<Mark> {
+        self.marks.pop().ok()
     }
 
     /// Frees the programs the audio thread is done with, and says how many.
@@ -144,13 +171,23 @@ impl Callback {
         for out in out.chunks_mut(BLOCK * channels) {
             let block = &mut self.block[..out.len() / channels];
             let steps = &mut self.steps;
+            let marks = &mut self.marks;
             let retired = &mut self.retired;
             self.engine.render(
                 block,
                 |happening| {
-                    if let Happening::Step { id, bar, step, .. } = happening {
-                        // With nobody reading, steps go unreported.
-                        let _ = steps.push(Step { id, bar, step });
+                    // With nobody reading, they go unreported.
+                    match happening {
+                        Happening::Step { click: true, .. } | Happening::Note { .. } => {}
+                        Happening::Step { id, bar, step, .. } => {
+                            let _ = steps.push(Step { id, bar, step });
+                        }
+                        Happening::TakeStarts { frame } => {
+                            let _ = marks.push(Mark::Starts(frame));
+                        }
+                        Happening::TakeEnds { frame } => {
+                            let _ = marks.push(Mark::Ends(frame));
+                        }
                     }
                     watch(happening);
                 },
@@ -170,6 +207,11 @@ impl Callback {
         }
     }
 
+    /// The frame that is filled next, counted since the engine was made.
+    pub fn frame(&self) -> u64 {
+        self.engine.frame()
+    }
+
     pub fn sounding_voices(&self) -> usize {
         self.engine.sounding_voices()
     }
@@ -182,9 +224,13 @@ impl Callback {
             let Ok(command) = self.commands.pop() else {
                 return;
             };
+            if matches!(command, Command::Stop | Command::Record(_)) && self.engine.has_take() {
+                let _ = self.marks.push(Mark::Ends(self.engine.frame()));
+            }
             let program = match command {
                 Command::Load(program) => self.engine.load(program),
                 Command::Stop => self.engine.stop(),
+                Command::Record(take) => self.engine.record(take),
                 Command::Play => {
                     self.engine.play();
                     continue;
