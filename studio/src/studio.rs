@@ -11,9 +11,10 @@ use airsteel_history::{Change, Found, History};
 use futures::StreamExt as _;
 use gpui::{
     AnyElement, Bounds, Context, Decorations, Entity, FocusHandle, Focusable as _, FontStyle,
-    HighlightStyle, Hsla, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Render,
-    ScrollEvent, SharedString, StyledText, UnderlineStyle, Window, actions, canvas, div, img,
-    linear_color_stop, linear_gradient, point, prelude::*, px, size,
+    HighlightStyle, Hsla, KeyBinding, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Pixels, Render, ScrollEvent, SharedString, StyledText,
+    UnderlineStyle, Window, actions, canvas, div, img, linear_color_stop, linear_gradient, point,
+    prelude::*, px, size,
 };
 use gpui_component::Rope;
 use gpui_component::input::{
@@ -98,6 +99,8 @@ pub struct Studio {
     /// What wasn't saved the last time, until it is heard: with a gesture on
     /// it, or because somebody asked. Alone, it isn't sent by itself.
     recovered: Option<String>,
+    /// The key of the last shortcut, until it is up.
+    pressed: Option<String>,
     /// Told that the file has changed, or that there is something to save, and
     /// asked again.
     warned: bool,
@@ -282,6 +285,17 @@ impl Studio {
             may.unwrap_or(true)
         });
         editor.update(cx, |editor, cx| editor.focus(window, cx));
+        let studio = cx.weak_entity();
+        cx.intercept_keystrokes(move |event, _, cx| {
+            let repeats = studio.update(cx, |this, _| this.repeats(&event.keystroke));
+            if repeats.unwrap_or(false) {
+                cx.stop_propagation();
+            }
+        })
+        .detach();
+        // Its key may go up where nobody here hears of it.
+        cx.observe_window_activation(window, |this, _, _| this.pressed = None)
+            .detach();
 
         let kept = history.aside();
         let mut session = Session::default();
@@ -291,6 +305,7 @@ impl Studio {
             saved: text.clone(),
             unsaved: shown != text,
             recovered: (shown != text).then(|| shown.clone()),
+            pressed: None,
             warned: false,
             editor,
             history,
@@ -366,6 +381,37 @@ impl Studio {
     fn name(&self) -> String {
         let name = self.path.file_name().unwrap_or_default();
         name.to_string_lossy().into_owned()
+    }
+
+    // ---- the keys ----
+
+    /// Whether a key is only the last shortcut's, still down. With `alt` or
+    /// `ctrl` up before it, the server repeats it as a letter of its own.
+    fn repeats(&mut self, stroke: &Keystroke) -> bool {
+        let key = stroke.key.to_lowercase();
+        let Modifiers {
+            control,
+            alt,
+            platform,
+            ..
+        } = stroke.modifiers;
+        if control || alt || platform {
+            self.pressed = Some(key);
+            return false;
+        }
+        // Only the last key that went down is repeated.
+        if self.pressed.as_ref() != Some(&key) {
+            self.pressed = None;
+            return false;
+        }
+        // The arrows and the like write nothing, and may go on.
+        stroke.key_char.is_some() || key == "enter" || key == "tab"
+    }
+
+    fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        if self.pressed.as_ref() == Some(&event.keystroke.key.to_lowercase()) {
+            self.pressed = None;
+        }
     }
 
     // ---- the text ----
@@ -1953,6 +1999,7 @@ impl Render for Studio {
             .on_action(cx.listener(Self::also_solo))
             .on_action(cx.listener(Self::mute))
             .on_action(cx.listener(Self::hear_all))
+            .capture_key_up(cx.listener(Self::key_up))
             .capture_action(cx.listener(Self::undo))
             .capture_action(cx.listener(Self::redo))
             .on_mouse_move(cx.listener(Self::drag))

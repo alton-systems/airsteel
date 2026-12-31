@@ -44,6 +44,9 @@ and `test` in here too.
 | `ctrl`-scroll, `shift`-scroll | at full size, zooms sideways, and up and down |
 | `delete` | after a click in the notes, what is lit becomes a rest |
 
+- **A shortcut never types its letter.** With `alt` or `ctrl` let go before it,
+  X repeats the letter as if it was typed alone: that is ignored until the key
+  is up.
 - **What plays is what is in the editor**, and saving is apart. A gesture on the
   notes, an undo, a redo and going back to a version are heard from the next bar
   by themselves. What is typed waits for `ctrl-enter`, since half a word is
