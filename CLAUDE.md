@@ -24,6 +24,7 @@ src/realtime.rs   # real-time priority for the audio thread
 src/pipewire.rs   # what we ask of PipeWire, and the sound card's rate
 src/protocol.rs, serve.rs, play.rs, render.rs, main.rs   # the interface
 front/            # the crate `airsteel`: .airs scores, in Ashilla, to what the engine plays
+history/          # the crate `airsteel-history`: undo that outlives a crash, and a version at each save
 studio/           # the studio, a window for a score, in GPUI; a workspace of its own
 tools/transcribe/ # a voice recording to a score; Python, apart from the engine
 ```

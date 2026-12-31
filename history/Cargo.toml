@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "airsteel-history"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/alton-systems/airsteel"
+description = "The history of a song: undo that outlives a crash, and a version at every save"
+publish = false
+
+# gix without its default features: no network, no worktree, and it never runs
+# the git program. gix-pack is gix's own, for what gix doesn't offer: writing a
+# pack. Its version, and gix-zlib's, are the ones that gix asks for.
+[dependencies]
+gix = { version = "0.91.0", default-features = false, features = ["sha1"] }
+gix-pack = { version = "0.78.0", default-features = false, features = ["generate", "sha1", "streaming-input"] }
+gix-zlib = "0.4.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"

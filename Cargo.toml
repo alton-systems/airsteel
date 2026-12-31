@@ -9,11 +9,12 @@ repository = "https://github.com/alton-systems/airsteel"
 description = "The audio engine behind airsteel, a live-coded music package for the ae editor"
 publish = false
 
-# The front, which reads .airs. It depends on the engine, and never the
-# other way around. `cargo run` and `cargo test` here are the engine's:
-# `-p airsteel` and `--workspace` for the rest.
+# The front, which reads .airs, and the history of a song. The front depends on
+# the engine, and never the other way around; the history, on neither. `cargo
+# run` and `cargo test` here are the engine's: `-p airsteel`, `-p
+# airsteel-history` and `--workspace` for the rest.
 [workspace]
-members = ["front"]
+members = ["front", "history"]
 # It has a workspace of its own: studio/Cargo.toml says why.
 exclude = ["studio"]
 
