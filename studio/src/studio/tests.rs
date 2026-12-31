@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The gestures, as the window gets them, and their undo. The window is
+//! GPUI's own for tests: it is only in memory, and no desktop hears of it.
+
+use gpui::{Modifiers, Point, TestAppContext, VisualTestContext};
+use gpui_component::Root;
+
+use super::*;
+
+const SOURCE: &str = r#"(tempo 120)
+(steps-per-bar 8)
+(define beat "X . x*3 .  . o . .") ; as it was
+(define line "a2:2@120 . c3@60 e3:2@30 .:2")
+
+(track "hat" (instrument "hat")
+  (steps (bars beat ". . . .  . . . ." beat)))
+(track "bass" (instrument "synth")
+  (notes (bars line (transpose 12 line))))
+(track "lead" (instrument "synth") (mono #t)
+  (notes "a2:4 .:4"))
+"#;
+
+/// A studio, and hands on it.
+struct Hands<'a> {
+    studio: Entity<Studio>,
+    cx: &'a mut VisualTestContext,
+}
+
+impl<'a> Hands<'a> {
+    fn on(cx: &'a mut TestAppContext) -> Self {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::set(cx);
+            cx.bind_keys(keys());
+        });
+        let mut made = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let studio = cx.new(|cx| Studio::new("a.airs".into(), SOURCE.into(), window, cx));
+            made = Some(studio.clone());
+            Root::new(studio, window, cx)
+        });
+        let studio = made.unwrap();
+        cx.run_until_parked();
+        let mut hands = Self { studio, cx };
+        hands.press("ctrl-r");
+        hands
+    }
+
+    /// The notes of a track, by the cursor in the code.
+    fn show(&mut self, track: &str) {
+        let at = self.text().find(&format!("(track {track:?}")).unwrap() + 2;
+        self.studio.update_in(self.cx, |this, window, cx| {
+            this.editor.update(cx, |editor, cx| {
+                editor.focus(window, cx);
+                editor.set_selected_range(at..at, cx);
+            });
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn text(&mut self) -> String {
+        let text = |this: &Studio, cx: &gpui::App| this.editor.read(cx).value().to_string();
+        self.studio.read_with(self.cx, text)
+    }
+
+    fn press(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(keys);
+        self.cx.run_until_parked();
+    }
+
+    /// The middle of a step, and of a pitch in the roll.
+    fn at(&mut self, step: u32, pitch: u8) -> Point<Pixels> {
+        self.studio.update_in(self.cx, |this, window, _| {
+            let bounds = this.notes_bounds(window);
+            let (_, _, layout) = this.laid_out(view(bounds)).unwrap();
+            let scroll = this.scrolled(&layout);
+            let rect = layout.rect(step, 1, pitch).unwrap();
+            let x = rect.x + rect.w / 2.0 - scroll.0;
+            let y = rect.y + rect.h / 2.0 - scroll.1;
+            bounds.origin + point(px(x), px(y))
+        })
+    }
+
+    /// Presses at the first, goes over the others, and lets go.
+    fn stroke(&mut self, over: &[(u32, u8)], button: MouseButton, keys: Modifiers) {
+        let mut at = self.at(over[0].0, over[0].1);
+        self.cx.simulate_mouse_down(at, button, keys);
+        for (step, pitch) in &over[1..] {
+            at = self.at(*step, *pitch);
+            self.cx.simulate_mouse_move(at, button, keys);
+        }
+        self.cx.simulate_mouse_up(at, button, keys);
+        self.cx.run_until_parked();
+    }
+
+    fn click(&mut self, step: u32, pitch: u8) {
+        self.stroke(&[(step, pitch)], MouseButton::Left, Modifiers::default());
+    }
+
+    fn says(&mut self) -> String {
+        self.studio.read_with(self.cx, |this, _| {
+            let trouble = this.trouble.as_ref().map(|(why, _)| why.to_string());
+            let said = this.notes.said.as_ref().map(|(said, _)| said.to_string());
+            trouble.or(said).unwrap_or_default()
+        })
+    }
+
+    /// The text is the first one with `old` written `new`; one undo gives the
+    /// first back, to the byte, and a redo the other.
+    fn wrote(&mut self, old: &str, new: &str) {
+        let changed = SOURCE.replace(old, new);
+        assert_ne!(changed, SOURCE);
+        assert_eq!(self.text(), changed);
+        assert!(Song::read(&changed).is_ok());
+        self.press("ctrl-z");
+        assert_eq!(self.text(), SOURCE);
+        self.press("ctrl-shift-z");
+        assert_eq!(self.text(), changed);
+        self.press("ctrl-z");
+        assert_eq!(self.text(), SOURCE);
+    }
+}
+
+const BEAT: &str = "X . x*3 .  . o . .";
+
+#[gpui::test]
+fn a_click_on_the_grid(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    hands.show("hat");
+    let shift = Modifiers::shift();
+    hands.click(1, 0);
+    hands.wrote(BEAT, "X x x*3 .  . o . .");
+    hands.click(0, 0);
+    hands.wrote(BEAT, ". . x*3 .  . o . .");
+    hands.stroke(&[(3, 0)], MouseButton::Left, shift);
+    hands.wrote(BEAT, "X . x*3 o  . o . .");
+    hands.stroke(&[(5, 0)], MouseButton::Left, shift);
+    hands.wrote(BEAT, "X . x*3 .  . . . .");
+    hands.stroke(&[(0, 0)], MouseButton::Right, Modifiers::default());
+    hands.wrote(BEAT, ". . x*3 .  . o . .");
+    // Three clicks are three, each with its undo.
+    for beat in ["x", "X", "."] {
+        hands.click(6, 0);
+        let new = format!("X . x*3 .  . o {beat} .");
+        assert_eq!(hands.text(), SOURCE.replace(BEAT, &new));
+    }
+    hands.press("ctrl-z ctrl-z ctrl-z");
+    assert_eq!(hands.text(), SOURCE);
+}
+
+#[gpui::test]
+fn a_roll_is_replaced_and_comes_back(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    hands.show("hat");
+    hands.click(2, 0);
+    assert_eq!(hands.says(), "x*3 was replaced by X: undo brings it back");
+    hands.wrote(BEAT, "X . X .  . o . .");
+    assert_eq!(hands.says(), "");
+    hands.stroke(&[(2, 0)], MouseButton::Right, Modifiers::default());
+    assert_eq!(hands.says(), "x*3 was replaced by .: undo brings it back");
+    hands.wrote(BEAT, "X . . .  . o . .");
+}
+
+#[gpui::test]
+fn a_stroke_over_the_grid_is_one_undo(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    hands.show("hat");
+    let plain = Modifiers::default();
+    // From one end to the other at once: no step is jumped over.
+    hands.stroke(&[(1, 0), (7, 0)], MouseButton::Left, plain);
+    hands.wrote(BEAT, "X x x x  x x x x");
+    hands.stroke(
+        &[(1, 0), (4, 0), (2, 0)],
+        MouseButton::Left,
+        Modifiers::shift(),
+    );
+    hands.wrote(BEAT, "X o o o  o o . .");
+    // In the third bar, which is the first again: its steps are changed there.
+    hands.stroke(&[(17, 0), (19, 0)], MouseButton::Left, plain);
+    hands.wrote(BEAT, "X x x x  . o . .");
+    // Down, from a string to another.
+    hands.stroke(&[(3, 0), (11, 0)], MouseButton::Left, plain);
+    let changed = SOURCE.replace(BEAT, "X . x*3 x  . o . .");
+    let changed = changed.replace(". . . .  . . . .", ". . . x  . . . .");
+    assert_eq!(hands.text(), changed);
+    hands.press("ctrl-z");
+    assert_eq!(hands.text(), SOURCE);
+}
+
+#[gpui::test]
+fn a_chord_by_mouse(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    hands.show("bass");
+    // `a2` lasts two steps: at its start, a chord as long.
+    hands.click(0, 49);
+    hands.wrote("a2:2@120", "a2+c#3:2@120");
+    // An octave up, where the line is used again.
+    hands.click(8, 61);
+    hands.wrote("a2:2@120", "a2+c#3:2@120");
+    // In its middle, nothing.
+    hands.click(1, 49);
+    assert_eq!(hands.text(), SOURCE);
+    assert!(hands.says().starts_with("another note sounds there"));
+
+    // Built, and taken apart: the key takes the note that was clicked.
+    hands.click(0, 49);
+    assert_eq!(hands.says(), "");
+    hands.click(0, 52);
+    let chord = |hands: &mut Hands, word: &str| {
+        assert_eq!(hands.text(), SOURCE.replace("a2:2@120", word));
+    };
+    chord(&mut hands, "a2+c#3+e3:2@120");
+    hands.click(0, 49);
+    hands.press("delete");
+    chord(&mut hands, "a2+e3:2@120");
+    hands.stroke(&[(0, 45)], MouseButton::Right, Modifiers::default());
+    chord(&mut hands, "e3:2@120");
+    hands.press("ctrl-z ctrl-z ctrl-z ctrl-z");
+    assert_eq!(hands.text(), SOURCE);
+}
+
+#[gpui::test]
+fn a_mono_track_has_no_chords(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    hands.show("lead");
+    hands.click(0, 49);
+    assert_eq!(hands.says(), "this track is mono: one note at a time");
+    assert_eq!(hands.text(), SOURCE);
+    hands.click(4, 49);
+    hands.wrote("a2:4 .:4", "a2:4 c#3 .:3");
+}
+
+#[gpui::test]
+fn the_gestures_of_the_roll_and_their_undo(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    hands.show("bass");
+    let plain = Modifiers::default();
+    hands.stroke(&[(3, 48), (2, 50)], MouseButton::Left, plain);
+    hands.wrote("@120 . c3@60 e3", "@120 d3@60 . e3");
+    hands.click(6, 48);
+    hands.wrote("@30 .:2", "@30 c3 .");
+    hands.stroke(&[(3, 48)], MouseButton::Right, plain);
+    hands.wrote(". c3@60 e3", ".:2 e3");
+}
+
+/// Gestures by chance, at the window: each leaves a score that can be read,
+/// and as many undos as there were changes give the first text back.
+#[gpui::test]
+fn any_gestures_can_all_be_undone(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    let mut seed = 5u64;
+    let mut below = |n: u32| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) as u32 % n
+    };
+    let mut changes = 0;
+    for _ in 0..12 {
+        let mut texts = vec![SOURCE.to_owned()];
+        for _ in 0..12 {
+            let track = ["hat", "bass", "lead"][below(3) as usize];
+            hands.show(track);
+            let steps = if track == "lead" { 8 } else { 16 };
+            let over: Vec<(u32, u8)> = (0..1 + below(3))
+                .map(|_| match track {
+                    "hat" => (below(steps), 0),
+                    _ => (below(steps), 45 + below(8) as u8),
+                })
+                .collect();
+            let button = [MouseButton::Left, MouseButton::Left, MouseButton::Right];
+            let keys = [Modifiers::default(), Modifiers::shift(), Modifiers::alt()];
+            hands.stroke(&over, button[below(3) as usize], keys[below(3) as usize]);
+            let text = hands.text();
+            if let Err(e) = Song::read(&text) {
+                panic!("{track} {over:?}: {e}\n{text}");
+            }
+            if texts.last() != Some(&text) {
+                texts.push(text);
+            }
+        }
+        changes += texts.len() - 1;
+        while let Some(text) = texts.pop() {
+            assert_eq!(hands.text(), text);
+            if !texts.is_empty() {
+                hands.press("ctrl-z");
+            }
+        }
+    }
+    // Many fall where there is nothing to do.
+    assert!(changes > 50, "{changes}");
+}

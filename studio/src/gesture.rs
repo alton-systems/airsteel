@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What a hand does to the piano roll, as changes to the text. It knows
+//! What a hand does to the piano roll and to the step grid, as changes to the text. It knows
 //! nothing of windows.
 //!
 //! The words of a pattern come one after the other, so a note is moved by
@@ -7,11 +7,16 @@
 //! and take. The string that a note is written in always lasts as long as it
 //! did, so its bars stay whole.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
-use airsteel::{Kind, Word, move_note, name_of, with_length, without_pitch};
+use airsteel::{Kind, Word, move_note, name_of, with_length, with_pitch, without_pitch};
+use airsteel_engine::score::MAX_CHORD;
 
 use crate::score::{Read, is_rest};
+
+const COMPUTED: &str = "the score computed that: it isn't written anywhere";
+const CHANGED: &str = "the text has a mistake, or has just changed: mend it first";
 
 /// Changes to a text, in order, none over another.
 pub type Edits = Vec<(Range<usize>, String)>;
@@ -53,6 +58,8 @@ pub struct Strip {
     slides_in: Vec<Range<usize>>,
     /// It follows itself, somewhere.
     follows_itself: bool,
+    /// Why its notes can't have another at the same time, if they can't.
+    mono: Option<String>,
     /// Notes are written as names here, and with flats.
     names: bool,
     flats: bool,
@@ -111,8 +118,6 @@ impl Strip {
         index: usize,
         text: &str,
     ) -> Result<(Self, usize), &'static str> {
-        const COMPUTED: &str = "the score computed that note: it isn't written anywhere";
-        const CHANGED: &str = "the text has a mistake, or has just changed: mend it first";
         let pattern = read.pattern(track).ok_or(CHANGED)?;
         let words = &pattern.words;
         let origin = &words[index].origin;
@@ -158,12 +163,13 @@ impl Strip {
             shifts: Vec::new(),
             slides_in: Vec::new(),
             follows_itself: false,
+            mono: None,
             names: true,
             flats: false,
             places,
             cells,
         };
-        strip.look_around(read);
+        strip.look_around(read, track);
         let notes = || strip.cells.iter().filter(|cell| !cell.is_rest());
         let of_pattern = pattern.words.iter().find(|word| !is_rest(word));
         let example = notes().next().map(|cell| cell.text.clone());
@@ -180,15 +186,25 @@ impl Strip {
     }
 
     /// Where else it is used, and what comes before it there.
-    fn look_around(&mut self, read: &Read) {
+    fn look_around(&mut self, read: &Read, shown: usize) {
         let (first, last) = (&self.places[0], &self.places[self.places.len() - 1]);
-        let patterns = (0..read.song.tracks.len()).filter_map(|track| read.pattern(track));
-        for pattern in patterns.filter(|pattern| pattern.kind == Kind::Notes) {
+        for (track, form) in read.song.tracks.iter().enumerate() {
+            let pattern = form.pattern().filter(|pattern| pattern.kind == Kind::Notes);
+            let Some(pattern) = pattern else { continue };
             for (i, word) in pattern.words.iter().enumerate() {
                 if read.place(word).as_ref() != Some(first) {
                     continue;
                 }
                 self.shifts.push(word.shift);
+                if form.is_mono() && (track == shown || self.mono.is_none()) {
+                    self.mono = Some(match track == shown {
+                        true => "this track is mono: one note at a time".into(),
+                        false => format!(
+                            "the track {:?} plays it too, and is mono: one note at a time",
+                            form.name
+                        ),
+                    });
+                }
                 // The pattern repeats: before its start is its end.
                 let before = i.checked_sub(1).unwrap_or(pattern.words.len() - 1);
                 let before = &pattern.words[before];
@@ -265,6 +281,32 @@ impl Strip {
         new.last_mut()?.breaks = breaks;
         cells.0.splice(rest..=rest, new);
         Some(self.outcome(cells))
+    }
+
+    /// One more note in a word, at the same time and as long. `sounds` is its
+    /// pitch there, where the string is moved by `shift`.
+    pub fn chord(&self, word: usize, sounds: u8, shift: i32) -> Result<Outcome, String> {
+        if let Some(why) = &self.mono {
+            return Err(why.clone());
+        }
+        let mut cells = self.hold(word).ok_or("there is no note there")?;
+        let cell = &mut cells.0[word];
+        if cell.pitches.len() >= MAX_CHORD {
+            return Err(format!("a chord has at most {MAX_CHORD} notes"));
+        }
+        let midi = i32::from(sounds) - shift;
+        let name = u8::try_from(midi)
+            .ok()
+            .filter(|_| self.fits(midi) && !cell.pitches.contains(&midi))
+            .ok_or("there is no such note where that string is used")?;
+        // As the note it joins is written.
+        let name = match cell.text.starts_with(|c: char| c.is_ascii_digit()) {
+            true => name.to_string(),
+            false => name_of(name, self.flats),
+        };
+        cell.text = with_pitch(&cell.text, &name);
+        cell.pitches.push(midi);
+        Ok(self.outcome(cells))
     }
 
     /// The note is a rest from now on, one with those next to it. Of a chord,
@@ -598,6 +640,111 @@ impl Cells {
     }
 }
 
+/// What a click does to a step of a drum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Brush {
+    /// The next of `.`, `x` and `X`.
+    Next,
+    /// A ghost, `o`, or no longer one.
+    Ghost,
+    /// `.`
+    Clear,
+}
+
+/// Steps being painted, all with what the first one became. Each is a word of
+/// its own, so nothing else is touched.
+#[derive(Debug)]
+pub struct Paint {
+    /// Each step of the pattern: where it is and how it is written, before.
+    steps: Vec<Option<(Range<usize>, String)>>,
+    with: &'static str,
+    /// The steps that it went over, by their place in the text.
+    over: BTreeMap<usize, (Range<usize>, String)>,
+    /// The place of the last one.
+    last: usize,
+}
+
+impl Paint {
+    pub fn new(
+        read: &Read,
+        track: usize,
+        step: usize,
+        text: &str,
+        brush: Brush,
+    ) -> Result<Self, &'static str> {
+        let pattern = read.pattern(track).ok_or(CHANGED)?;
+        let first = pattern.words.get(step).ok_or(CHANGED)?;
+        if first.origin.at.is_none() {
+            return Err(COMPUTED);
+        }
+        let steps: Vec<_> = pattern
+            .words
+            .iter()
+            .map(|word| {
+                let at = read.place(word)?;
+                let written = &word.origin.string[word.origin.within.clone()];
+                (text.get(at.clone()) == Some(written)).then(|| (at, written.to_owned()))
+            })
+            .collect();
+        let (at, written) = steps[step].as_ref().ok_or(CHANGED)?;
+        let with = match (brush, written.chars().next()) {
+            (Brush::Next, Some('.' | 'o')) => "x",
+            (Brush::Next, Some('x')) => "X",
+            (Brush::Ghost, Some('.' | 'x' | 'X')) => "o",
+            _ => ".",
+        };
+        let mut paint = Self {
+            last: at.start,
+            steps,
+            with,
+            over: BTreeMap::new(),
+        };
+        paint.go(step);
+        Ok(paint)
+    }
+
+    /// Over another step. One that isn't in the text stays as it is.
+    pub fn go(&mut self, step: usize) {
+        if let Some(Some((at, written))) = self.steps.get(step) {
+            self.last = at.start;
+            let step = (at.clone(), written.clone());
+            self.over.insert(at.start, step);
+        }
+    }
+
+    pub fn outcome(&self) -> Outcome {
+        let over = self.over.values();
+        let changed = over.filter(|(_, written)| written != self.with);
+        let edits: Edits = changed
+            .map(|(at, _)| (at.clone(), self.with.to_owned()))
+            .collect();
+        let before = edits.iter().filter(|(at, _)| at.start < self.last);
+        let shorter: usize = before.map(|(at, new)| at.len() - new.len()).sum();
+        let start = self.last - shorter;
+        Outcome {
+            edits,
+            at: start..start + self.with.len(),
+        }
+    }
+
+    /// The rolls that are gone, for whoever didn't mean it.
+    pub fn replaced(&self) -> Option<String> {
+        let over = self.over.values().map(|(_, written)| written);
+        let rolls: Vec<&str> = over
+            .filter(|written| written.contains('*'))
+            .map(String::as_str)
+            .collect();
+        let was = if rolls.len() == 1 { "was" } else { "were" };
+        (!rolls.is_empty()).then(|| {
+            let rolls = rolls.join(", ");
+            format!(
+                "{rolls} {was} replaced by {}: undo brings it back",
+                self.with
+            )
+        })
+    }
+}
+
 /// From the text with the changes `from` in it to the one with `to`, both made
 /// to the same `base`: what a drag writes as it goes on.
 pub fn between(base: &str, from: &Edits, to: &Edits) -> Edits {
@@ -807,6 +954,180 @@ mod tests {
     }
 
     #[test]
+    fn a_chord_is_built_and_taken_apart() {
+        let join = |pitch| move |strip: &Strip, word| strip.chord(word, pitch, 0).ok();
+        assert_eq!(after("a1:2@90  .:2", 0, join(37)), "a1+c#2:2@90  .:2");
+        assert_eq!(
+            after("a1+c#2:2@90  .:2", 0, join(40)),
+            "a1+c#2+e2:2@90  .:2"
+        );
+        // As the note it joins, and with the flats of the others.
+        assert_eq!(after("33 bb1", 0, join(37)), "33+37 bb1");
+        assert_eq!(after("a1 bb1", 0, join(37)), "a1+db2 bb1");
+        let leave = |pitch| move |strip: &Strip, word| strip.delete(word, Some(pitch));
+        assert_eq!(
+            after("a1+c#2+e2:2@90  .:2", 0, leave(0)),
+            "c#2+e2:2@90  .:2"
+        );
+        assert_eq!(after("c#2+e2:2@90  .:2", 0, leave(1)), "c#2:2@90  .:2");
+        assert_eq!(after("c#2:2@90  .:2", 0, leave(0)), ".:4");
+    }
+
+    #[test]
+    fn a_chord_that_can_t_be_says_why() {
+        let refused = |source: &str, track, pitch| {
+            let score = read(source);
+            let shift = score.pattern(track).unwrap().words[0].shift;
+            let (strip, word) = Strip::new(&score, track, 0, source).unwrap();
+            strip.chord(word, pitch, shift).unwrap_err()
+        };
+        let mono = "this track is mono: one note at a time";
+        assert_eq!(refused(&score(2, "\"a1~ c2\""), 0, 60), mono);
+        let full = score(1, "\"1+2+3+4+5+6+7+8\"");
+        assert!(refused(&full, 0, 60).contains("at most 8"));
+        // The same line in two tracks, and only the other is mono.
+        let source = "(tempo 120) (steps-per-bar 1) (define line \"a1\")
+            (track \"a\" (instrument \"synth\") (notes (transpose 12 line)))
+            (track \"b\" (instrument \"synth\") (mono #t) (notes line))";
+        assert!(refused(source, 0, 60).starts_with("the track \"b\" plays it too"));
+        assert_eq!(refused(source, 1, 60), mono);
+        let source = source.replace("(mono #t)", "");
+        assert!(refused(&source, 0, 5).contains("no such note"));
+    }
+
+    fn drums(steps: &str) -> String {
+        format!(
+            "(tempo 120) (steps-per-bar 4)\n(track \"a\" (instrument \"hat\")\n  (steps {steps}))"
+        )
+    }
+
+    /// Paints over some steps of a pattern of one string, and gives the string.
+    fn painted(steps: &str, brush: Brush, over: &[usize]) -> String {
+        let source = drums(&format!("{steps:?}"));
+        let score = read(&source);
+        let mut paint = Paint::new(&score, 0, over[0], &source, brush).unwrap();
+        over.iter().for_each(|step| paint.go(*step));
+        let outcome = paint.outcome();
+        let new = apply(&source, &outcome.edits);
+        let again = read(&new);
+        let last = &again.pattern(0).unwrap().words[*over.last().unwrap()];
+        assert_eq!(again.place(last), Some(outcome.at));
+        new.split('"').nth(5).unwrap().replace("\\n", "\n")
+    }
+
+    #[test]
+    fn a_click_on_a_step_is_its_next() {
+        let click = |steps, step| painted(steps, Brush::Next, &[step]);
+        assert_eq!(click(".  x\nX o", 0), "x  x\nX o");
+        assert_eq!(click(".  x\nX o", 1), ".  X\nX o");
+        assert_eq!(click(".  x\nX o", 2), ".  x\n. o");
+        assert_eq!(click(".  x\nX o", 3), ".  x\nX x");
+        assert_eq!(click(".xXo", 1), ".XXo");
+        let ghost = |steps, step| painted(steps, Brush::Ghost, &[step]);
+        assert_eq!(ghost(". x X o", 0), "o x X o");
+        assert_eq!(ghost(". x X o", 2), ". x o o");
+        assert_eq!(ghost(". x X o", 3), ". x X .");
+        let clear = |steps, step| painted(steps, Brush::Clear, &[step]);
+        assert_eq!(clear(". x X*3 o", 2), ". x . o");
+        assert_eq!(clear(". x X*3 o", 0), ". x X*3 o");
+    }
+
+    #[test]
+    fn a_drag_paints_what_the_first_step_became() {
+        assert_eq!(painted(". x X  o", Brush::Next, &[0, 1, 2, 3]), "x x x  x");
+        assert_eq!(painted("x . .  .", Brush::Next, &[0, 2, 3]), "X . X  X");
+        // Back over them, nothing more happens.
+        assert_eq!(painted(". . . .", Brush::Ghost, &[2, 1, 2, 3]), ". o o o");
+        assert_eq!(painted("o x*4 X .", Brush::Ghost, &[0, 1, 2]), ". . . .");
+        assert_eq!(painted("x*2 x*4 X .", Brush::Clear, &[3, 1, 0]), ". . X .");
+    }
+
+    #[test]
+    fn a_replaced_roll_is_told() {
+        let source = drums("\"x*3 . X*2 .\"");
+        let score = read(&source);
+        let mut paint = Paint::new(&score, 0, 0, &source, Brush::Next).unwrap();
+        let said = |paint: &Paint| paint.replaced().unwrap();
+        assert_eq!(said(&paint), "x*3 was replaced by X: undo brings it back");
+        paint.go(2);
+        assert_eq!(
+            said(&paint),
+            "x*3, X*2 were replaced by X: undo brings it back"
+        );
+        let paint = Paint::new(&score, 0, 1, &source, Brush::Next).unwrap();
+        assert_eq!(paint.replaced(), None);
+    }
+
+    #[test]
+    fn a_step_used_in_many_places_is_changed_once() {
+        let source = drums("(bars (times 2 line) \". . . X\")")
+            .replace("\n(track", " (define line \"x . . .\")\n(track");
+        let score = read(&source);
+        // The second copy, and then the first: one step of the text.
+        let mut paint = Paint::new(&score, 0, 5, &source, Brush::Next).unwrap();
+        paint.go(1);
+        paint.go(8);
+        let new = apply(&source, &paint.outcome().edits);
+        assert_eq!(
+            new,
+            source
+                .replace("x . . .", "x x . .")
+                .replace("\". . . X", "\"x . . X")
+        );
+
+        let source = drums("(string-append \"x .\" \" . .\")");
+        let why = Paint::new(&read(&source), 0, 0, &source, Brush::Next);
+        assert!(why.unwrap_err().contains("computed"));
+    }
+
+    /// Strokes by chance: the steps that they went over have the new value,
+    /// and all the rest of the text is as it was.
+    #[test]
+    fn any_stroke_changes_only_its_steps() {
+        let mut seed = 11u64;
+        let mut below = |n: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        for _ in 0..4000 {
+            let steps: Vec<&str> = (0..8)
+                .map(|_| [".", ".", "x", "X", "o", "x*2", "X*8", "o*3"][below(8)])
+                .collect();
+            let gaps: Vec<&str> = (0..8).map(|_| ["", " ", "  ", "\n   "][below(4)]).collect();
+            let write = |steps: &[&str]| -> String {
+                let steps = steps.iter().zip(&gaps);
+                drums(&format!(
+                    "\"{}\"",
+                    steps.map(|(a, b)| format!("{a}{b}")).collect::<String>()
+                ))
+            };
+            let source = write(&steps);
+            let score = read(&source);
+            let brush = [Brush::Next, Brush::Ghost, Brush::Clear][below(3)];
+            let first = below(8);
+            let mut paint = Paint::new(&score, 0, first, &source, brush).unwrap();
+            let mut expected = steps.clone();
+            expected[first] = paint.with;
+            let (mut text, mut edits) = (source.clone(), Edits::new());
+            for _ in 0..below(5) {
+                let step = below(8);
+                paint.go(step);
+                expected[step] = paint.with;
+                let outcome = paint.outcome();
+                text = apply(&text, &between(&source, &edits, &outcome.edits));
+                edits = outcome.edits;
+            }
+            assert_eq!(apply(&source, &paint.outcome().edits), write(&expected));
+            if !edits.is_empty() {
+                assert_eq!(text, write(&expected));
+            }
+            read(&write(&expected));
+        }
+    }
+
+    #[test]
     fn a_deleted_note_is_a_rest() {
         let delete = |pitch| move |strip: &Strip, word| strip.delete(word, pitch);
         assert_eq!(after("c2 a1:2 e2", 1, delete(Some(0))), "c2 .:2 e2");
@@ -988,6 +1309,17 @@ mod tests {
             let outcome = strip.delete(word, None).unwrap();
             let now = notes(&read(&apply(&source, &outcome.edits)));
             assert_eq!(now, others(&was, nth), "{source}");
+
+            // One more note, and without it the text is as it was.
+            let outcome = strip.chord(word, 70, 0).unwrap();
+            let joined = apply(&source, &outcome.edits);
+            let score = read(&joined);
+            let mut expected = was.clone();
+            expected[nth].2.push(70);
+            assert_eq!(notes(&score), expected, "{joined}");
+            let (chord, again) = Strip::new(&score, 0, index, &joined).unwrap();
+            let left = chord.delete(again, Some(at.pitches().len())).unwrap();
+            assert_eq!(apply(&joined, &left.edits), source);
 
             let grip = [Grip::Body, Grip::End][below(2)];
             let ripple = below(3) == 0;

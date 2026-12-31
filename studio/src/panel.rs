@@ -44,7 +44,7 @@ impl Picture {
         scroll: (f32, f32),
         view: (f32, f32),
         now: Option<u64>,
-        look: impl Fn(&airsteel::Word) -> Look,
+        look: impl Fn(&airsteel::Word, usize) -> Look,
     ) -> Self {
         let seen = |rect: &Rect| {
             let (x, y) = (rect.x - scroll.0, rect.y - scroll.1);
@@ -64,10 +64,11 @@ impl Picture {
             };
             let rects = pitches
                 .into_iter()
-                .filter_map(|pitch| layout.rect(word.step, word.length, pitch));
-            words.extend(rects.filter(seen).map(|rect| Drawn {
+                .enumerate()
+                .filter_map(|(i, pitch)| Some((i, layout.rect(word.step, word.length, pitch)?)));
+            words.extend(rects.filter(|(_, rect)| seen(rect)).map(|(i, rect)| Drawn {
                 rect,
-                look: look(word),
+                look: look(word, i),
                 level,
                 hits,
             }));
@@ -222,7 +223,7 @@ impl Picture {
                     w: each - 1.0,
                     h: tall,
                 };
-                block(self.at(corner, bar), word.look, 1.0, window);
+                hit_bar(self.at(corner, bar), word, window);
             }
         }
     }
@@ -278,6 +279,21 @@ impl Picture {
             let _ = line.paint(at, px(height), TextAlign::Left, None, window, cx);
         }
     }
+}
+
+/// A hit of the grid: an accent, a hit and a ghost are each of their own
+/// colour. The edge of the cell says where the cursor is.
+fn hit_bar(at: Bounds<Pixels>, word: &Drawn, window: &mut Window) {
+    if word.look == Look::Playing {
+        return block(at, word.look, 1.0, window);
+    }
+    let ink = match word.level {
+        level if level >= 1.0 => colour(theme::AIR_300),
+        level if level >= 0.5 => colour(theme::AIR_500),
+        _ => faint(theme::AIR_500, 0.5),
+    };
+    let none = transparent_black();
+    window.paint_quad(quad(at, px(2.0), ink, px(0.0), none, Default::default()));
 }
 
 fn block(at: Bounds<Pixels>, look: Look, level: f32, window: &mut Window) {

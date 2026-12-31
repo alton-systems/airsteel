@@ -219,3 +219,13 @@ The piano roll writes notes, with the rests that the score already has.
 - **Two notes that overlap can't be written** in one track, unless they are a
   chord: they start and end together. That would be another track, or a change to
   the language.
+
+## Amendment, 2026-12-30: drums and chords with the mouse
+
+- **A click goes through `.`, `x` and `X`**, by the author: off, a hit, an accent,
+  as on drum machines. `x` is the normal hit of the language, not its softest, so
+  the ghost, `o`, has `shift` and a click.
+- **A chord is made at the start of a note**, with its length, since that is all
+  that `a1+c2:3` can say. A note over the middle of another waits for voices.
+- **A mono track refuses a chord**, and so does a line that a mono track uses
+  too, or the score would no longer be read.

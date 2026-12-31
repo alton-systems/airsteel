@@ -11,6 +11,7 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, point, px,
 };
 
+use crate::notes::LABELS;
 use crate::studio::{FullSize, PlayOrStop, ShowNotes, Studio};
 
 const EACH: Duration = Duration::from_secs(7);
@@ -75,6 +76,15 @@ async fn run(studio: &Entity<Studio>, cx: &mut AsyncWindowContext) -> Option<()>
     drag("dragging a note, full size", far, studio, refresh, cx).await?;
     cx.update(full).ok()?;
     wait(cx, 300).await;
+
+    // A whole bar of the grid, again and again.
+    let at = text.find("(steps \"")? + "(steps \"".len();
+    studio.update(cx, |this, cx| {
+        this.editor
+            .update(cx, |editor, cx| editor.set_selected_range(at..at, cx));
+    });
+    wait(cx, 300).await;
+    paint(studio, refresh, cx).await?;
 
     let before = cx
         .update(|window, _| window.input_latency_snapshot().latency_histogram)
@@ -147,6 +157,39 @@ async fn drag(
             wait(cx, 4).await;
         }
         mouse(cx, up(note).to_platform_input());
+    })
+    .await
+}
+
+/// Paints the steps of a bar from the first to the last, a stroke after another.
+async fn paint(studio: &Entity<Studio>, refresh: f64, cx: &mut AsyncWindowContext) -> Option<()> {
+    let first = cx
+        .update(|window, cx| studio.read(cx).some_note(window))
+        .ok()??;
+    let across = cx
+        .update(|window, _| window.viewport_size().width - first.x * 2.0 + px(LABELS))
+        .ok()?;
+    let what = "painting the step grid";
+    measure(what, studio, refresh, cx, async |cx| {
+        let mouse = |cx: &mut AsyncWindowContext, event| {
+            let _ = cx.update(|window, cx| window.dispatch_event(event, cx));
+        };
+        let start = SystemTime::now();
+        let gone = || start.elapsed().unwrap_or_default();
+        while gone() + Duration::from_millis(1000) < EACH {
+            let stroke = SystemTime::now();
+            mouse(cx, down(first).to_platform_input());
+            loop {
+                let part = stroke.elapsed().unwrap_or_default().as_secs_f32() / 0.6;
+                let at = first + point(across * part.min(1.0), px(0.0));
+                mouse(cx, moved(at).to_platform_input());
+                if part >= 1.0 {
+                    mouse(cx, up(at).to_platform_input());
+                    break;
+                }
+                wait(cx, 4).await;
+            }
+        }
     })
     .await
 }

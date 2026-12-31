@@ -18,7 +18,7 @@ use gpui_component::input::{
 };
 
 use crate::engine::{Engine, Said};
-use crate::gesture::{Edits, Grip, Motion, Outcome, Strip, between};
+use crate::gesture::{Brush, Edits, Grip, Motion, Outcome, Paint, Strip, between};
 use crate::notes::{LABELS, Layout};
 use crate::panel::{Look, Picture};
 use crate::score::{Edit, Read, is_rest, offset, word_at};
@@ -119,7 +119,28 @@ pub struct Notes {
     at_end: bool,
     /// The trouble that shows is a gesture that can't be done.
     refused: bool,
+    /// What a gesture did that one may not have meant, and the text it left.
+    said: Option<(SharedString, SharedString)>,
+    /// The note of a chord that was clicked: where the cursor went for it, and
+    /// which of its word's it is.
+    chosen: Option<(usize, usize)>,
     drag: Option<Drag>,
+    paint: Option<Painting>,
+}
+
+impl Notes {
+    fn held(&self) -> bool {
+        self.drag.is_some() || self.paint.is_some()
+    }
+}
+
+/// Steps being painted, while the button is down.
+struct Painting {
+    paint: Paint,
+    /// Where the pointer was, in the layout.
+    from: (f32, f32),
+    text: SharedString,
+    edits: Edits,
 }
 
 struct Drag {
@@ -213,7 +234,10 @@ impl Studio {
                 follow: false,
                 at_end: false,
                 refused: false,
+                said: None,
+                chosen: None,
                 drag: None,
+                paint: None,
             },
         };
         this.colour_text(&text, cx);
@@ -254,6 +278,14 @@ impl Studio {
         let text = self.text(cx);
         let unsaved = *text != *self.saved;
         self.warned = false;
+        if self
+            .notes
+            .said
+            .as_ref()
+            .is_some_and(|(_, left)| *left != text)
+        {
+            self.notes.said = None;
+        }
         // Not at every key: on X11 it waits for the server's answer.
         if unsaved != self.unsaved {
             self.unsaved = unsaved;
@@ -556,7 +588,7 @@ impl Studio {
             self.notes.track = Some(pointed.track);
             self.notes.scroll = None;
         }
-        self.notes.follow |= moved && self.notes.drag.is_none();
+        self.notes.follow |= moved && !self.notes.held();
         cx.notify();
     }
 
@@ -637,7 +669,11 @@ impl Studio {
         let (_, pattern, layout) = self.laid_out(view(bounds))?;
         let scroll = self.scrolled(&layout);
         let mut notes = pattern.words.iter().filter_map(|word| {
-            let rect = layout.rect(word.step, word.length, word.pitches().next()?)?;
+            let pitch = match pattern.kind {
+                Kind::Notes => word.pitches().next()?,
+                Kind::Steps => 0,
+            };
+            let rect = layout.rect(word.step, word.length, pitch)?;
             let (x, y) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
             Some(point(px(x - scroll.0), px(y - scroll.1)))
         });
@@ -686,19 +722,96 @@ impl Studio {
         // Delete is for the notes now, until the code is clicked.
         window.focus(&self.notes.focus, cx);
         match self.spot(event.position, window) {
+            Some(Spot::Note(step, ..)) if self.kind() == Some(Kind::Steps) => {
+                let brush = match event.modifiers.shift {
+                    true => Brush::Ghost,
+                    false => Brush::Next,
+                };
+                self.paint(step, brush, event.position, window, cx);
+            }
             Some(Spot::Note(word, pitch, grip)) => self.grab(word, pitch, grip, event, window, cx),
             Some(Spot::Empty(step, pitch)) => self.add(step, pitch, window, cx),
             None => {}
         }
     }
 
+    fn kind(&self) -> Option<Kind> {
+        let pattern = self.session.now()?.pattern(self.notes.track?)?;
+        Some(pattern.kind)
+    }
+
+    /// Where a point of the window is in the layout of the notes.
+    fn on_layout(&self, position: gpui::Point<Pixels>, window: &Window) -> Option<(f32, f32)> {
+        let bounds = self.notes_bounds(window);
+        let (_, _, layout) = self.laid_out(view(bounds))?;
+        let scroll = self.scrolled(&layout);
+        let on = position - bounds.origin;
+        Some((f32::from(on.x) + scroll.0, f32::from(on.y) + scroll.1))
+    }
+
+    /// Starts a stroke at a step. It goes on until the button is up, and one
+    /// undo takes it all back.
+    fn paint(
+        &mut self,
+        step: usize,
+        brush: Brush,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self.text(cx);
+        let (Some(now), Some(track), Some(from)) = (
+            self.session.now(),
+            self.notes.track,
+            self.on_layout(position, window),
+        ) else {
+            return;
+        };
+        match Paint::new(now, track, step, &text, brush) {
+            Ok(paint) => {
+                self.notes.paint = Some(Painting {
+                    paint,
+                    from,
+                    text,
+                    edits: Edits::new(),
+                });
+                self.editor
+                    .update(cx, |editor, _| editor.begin_undo_group());
+                self.stroke(window, cx);
+            }
+            Err(why) => self.refuse(why, cx),
+        }
+    }
+
+    /// Writes the steps that the stroke went over.
+    fn stroke(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(painting) = &mut self.notes.paint else {
+            return;
+        };
+        let outcome = painting.paint.outcome();
+        let edits = between(&painting.text, &painting.edits, &outcome.edits);
+        painting.edits = outcome.edits;
+        let replaced = painting.paint.replaced();
+        let at = outcome.at.start;
+        self.editor.update(cx, |editor, cx| {
+            if !edits.is_empty() {
+                editor.replace_ranges(edits, window, cx);
+            }
+            editor.set_selected_range(at..at, cx);
+        });
+        let left = self.text(cx);
+        self.notes.said = replaced.map(|said| (said.into(), left));
+        cx.notify();
+    }
+
     /// Says why a gesture does nothing, until the next one.
-    fn refuse(&mut self, why: &'static str, cx: &mut Context<Self>) {
+    fn refuse(&mut self, why: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.fail(why, None, cx);
         self.notes.refused = true;
     }
 
     fn try_again(&mut self, cx: &mut Context<Self>) {
+        self.notes.said = None;
         if std::mem::take(&mut self.notes.refused) {
             self.trouble = None;
             cx.notify();
@@ -720,17 +833,14 @@ impl Studio {
         };
         let word = &pattern.words[index];
         let Some(at) = now.place(word) else {
-            let why = "the score computed that note: it isn't written anywhere";
+            let why = "the score computed that: it isn't written anywhere";
             return self.refuse(why, cx);
         };
-        let has_pitch = pattern.kind == Kind::Notes && !is_rest(word);
         self.notes.scroll = Some(self.scrolled(&layout));
+        self.notes.chosen = Some((at.start, pitch));
         self.editor.update(cx, |editor, cx| {
             editor.set_selected_range(at.start..at.start, cx)
         });
-        if !has_pitch {
-            return;
-        }
         let (strip, word) = match self.strip(index, cx) {
             Ok(strip) => strip,
             Err(why) => return self.refuse(why, cx),
@@ -751,7 +861,8 @@ impl Studio {
             .update(cx, |editor, _| editor.begin_undo_group());
     }
 
-    /// Writes a note where there is a rest.
+    /// Writes a note where there is a rest, or where another starts, as a
+    /// chord with it.
     fn add(&mut self, step: u32, pitch: u8, window: &mut Window, cx: &mut Context<Self>) {
         let view = view(self.notes_bounds(window));
         let Some((_, pattern, layout)) = self.laid_out(view) else {
@@ -759,26 +870,31 @@ impl Studio {
         };
         let index = pattern.words.partition_point(|word| word.step <= step) - 1;
         let word = &pattern.words[index];
-        if !is_rest(word) {
+        let (into, shift, chord) = (step - word.step, word.shift, !is_rest(word));
+        if chord && into > 0 {
             let why = "another note sounds there: a track plays one after the other, or a chord";
             return self.refuse(why, cx);
         }
-        let (into, shift) = (step - word.step, word.shift);
         let scroll = self.scrolled(&layout);
-        let added = self
-            .strip(index, cx)
-            .map(|(strip, rest)| strip.add(rest, into, pitch, shift));
+        let last = word.pitches().len();
+        let strip = self.strip(index, cx).map_err(String::from);
+        let added = strip.and_then(|(strip, word)| match chord {
+            true => strip.chord(word, pitch, shift),
+            false => strip
+                .add(word, into, pitch, shift)
+                .ok_or("there is no such note where that string is used".into()),
+        });
         match added {
-            Ok(Some(outcome)) => {
+            Ok(outcome) => {
                 self.notes.scroll = Some(scroll);
+                self.notes.chosen = Some((outcome.at.start, last));
                 self.write(outcome, window, cx);
             }
-            Ok(None) => self.refuse("there is no such note where that string is used", cx),
             Err(why) => self.refuse(why, cx),
         }
     }
 
-    /// The right button: the note under it.
+    /// The right button: the note or the step under it.
     fn press_right(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.prevent_default();
         self.release(cx);
@@ -789,7 +905,7 @@ impl Studio {
         }
     }
 
-    /// The key: the note that is lit, all of it if it is a chord.
+    /// The key: what is lit, a step, a note, or all of a chord.
     fn delete_note(&mut self, _: &DeleteNote, window: &mut Window, cx: &mut Context<Self>) {
         self.release(cx);
         let (Some(now), Some(track), Some(at)) =
@@ -801,8 +917,14 @@ impl Studio {
         let index =
             words.and_then(|mut words| words.position(|word| now.place(word).as_ref() == Some(at)));
         if let Some(index) = index {
-            self.delete(index, None, window, cx);
+            self.delete(index, self.chosen(), window, cx);
         }
+    }
+
+    /// Which note of its word was clicked, if the cursor hasn't moved since.
+    fn chosen(&self) -> Option<usize> {
+        let (cursor, pitch) = self.notes.chosen?;
+        (cursor == self.cursor).then_some(pitch)
     }
 
     fn delete(
@@ -812,11 +934,20 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let now = self.session.now();
-        let pattern = now.and_then(|now| now.pattern(self.notes.track?));
-        // Drums are written in the code, for now.
-        if pattern.is_none_or(|pattern| pattern.kind != Kind::Notes) {
-            return;
+        self.notes.chosen = None;
+        if self.kind() == Some(Kind::Steps) {
+            let (Some(now), Some(track)) = (self.session.now(), self.notes.track) else {
+                return;
+            };
+            return match Paint::new(now, track, index, &self.text(cx), Brush::Clear) {
+                Ok(paint) => {
+                    let said = paint.replaced();
+                    self.write(paint.outcome(), window, cx);
+                    let left = self.text(cx);
+                    self.notes.said = said.map(|said| (said.into(), left));
+                }
+                Err(why) => self.refuse(why, cx),
+            };
         }
         match self.strip(index, cx) {
             Ok((strip, word)) => {
@@ -831,17 +962,22 @@ impl Studio {
     /// Changes the text, for one undo, and puts the cursor on the word.
     fn write(&mut self, outcome: Outcome, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.update(cx, |editor, cx| {
-            editor.begin_undo_group();
-            editor.replace_ranges(outcome.edits, window, cx);
-            editor.end_undo_group();
+            if !outcome.edits.is_empty() {
+                editor.begin_undo_group();
+                editor.replace_ranges(outcome.edits, window, cx);
+                editor.end_undo_group();
+            }
             editor.set_selected_range(outcome.at.start..outcome.at.start, cx);
         });
         cx.notify();
     }
 
     fn drag(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.notes.drag.is_some() && event.pressed_button != Some(MouseButton::Left) {
+        if self.notes.held() && event.pressed_button != Some(MouseButton::Left) {
             self.release(cx);
+        }
+        if self.notes.paint.is_some() {
+            return self.paint_to(event.position, window, cx);
         }
         let Some(drag) = &mut self.notes.drag else {
             if self.notes.open || self.notes.full {
@@ -883,6 +1019,7 @@ impl Studio {
         let stuck = by.ripple && by.steps > 0 && outcome.edits.is_empty();
         let edits = between(&drag.text, &drag.edits, &outcome.edits);
         drag.edits = outcome.edits;
+        let pitch = drag.pitch;
         if stuck {
             self.refuse(
                 "what comes after can't move: its string has no rest at the end",
@@ -893,14 +1030,44 @@ impl Studio {
             return;
         }
         let at = outcome.at.start;
+        self.notes.chosen = Some((at, pitch));
         self.editor.update(cx, |editor, cx| {
             editor.replace_ranges(edits, window, cx);
             editor.set_selected_range(at..at, cx);
         });
     }
 
+    /// The stroke goes on, over all that is between.
+    fn paint_to(
+        &mut self,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let bounds = self.notes_bounds(window);
+        let to = self.on_layout(position, window);
+        let (Some(painting), Some(to)) = (&self.notes.paint, to) else {
+            return;
+        };
+        let Some((_, pattern, layout)) = self.laid_out(view(bounds)) else {
+            return;
+        };
+        let crossed = layout.crossed(pattern, painting.from, to);
+        if let Some(painting) = &mut self.notes.paint {
+            painting.from = to;
+            let before = painting.paint.outcome();
+            crossed.into_iter().for_each(|step| painting.paint.go(step));
+            if painting.paint.outcome() != before {
+                self.stroke(window, cx);
+            }
+        }
+    }
+
     fn release(&mut self, cx: &mut Context<Self>) {
-        if self.notes.drag.take().is_some() {
+        let held = self.notes.held();
+        self.notes.drag = None;
+        self.notes.paint = None;
+        if held {
             self.editor.update(cx, |editor, _| editor.end_undo_group());
             cx.notify();
         }
@@ -925,7 +1092,7 @@ impl Studio {
             return;
         };
         // What is held would slip from the pointer.
-        if self.notes.drag.is_some() {
+        if self.notes.held() {
             return;
         }
         let delta = event.delta.pixel_delta(px(40.0));
@@ -1274,13 +1441,14 @@ impl Studio {
             .into_iter()
             .map(|word| word.at)
             .collect();
+        let chosen = self.chosen().filter(|_| pattern.kind == Kind::Notes);
         let picture = Picture::new(
             pattern,
             layout,
             self.scrolled(&layout),
             view,
             step,
-            |word| {
+            |word, pitch| {
                 let here = step.map(|step| (step % u64::from(pattern.steps)) as u32);
                 let on =
                     here.is_some_and(|here| (word.step..word.step + word.length).contains(&here));
@@ -1291,7 +1459,9 @@ impl Studio {
                 // on the screen may not be the one that plays.
                 if on && playing.contains(&at) {
                     Look::Playing
-                } else if self.notes.word.as_ref() == Some(&at) {
+                } else if self.notes.word.as_ref() == Some(&at)
+                    && chosen.is_none_or(|chosen| chosen == pitch)
+                {
                     Look::Pointed
                 } else {
                     Look::Plain
@@ -1363,6 +1533,9 @@ impl Studio {
                         })
                         .child(why.clone()),
                 )
+            }
+            None if let Some((said, _)) = &self.notes.said => {
+                line.child(div().flex_1().min_w(px(0.0)).truncate().child(said.clone()))
             }
             None => line.child(div().flex_1().child(match self.xruns {
                 0 => String::new(),
@@ -1484,3 +1657,6 @@ impl Render for Studio {
             .child(studio)
     }
 }
+
+#[cfg(test)]
+mod tests;
