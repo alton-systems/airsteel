@@ -237,6 +237,10 @@ Measured as in 0005, on the same laptop (1920x1080 at 144 Hz, i3, X11), with
   seconds. Memory was 141 and 145 MB without it, 148 and 147 with it; CPU while
   playing, 11.5 and 5.3%, and 5.0 and 4.7%. Four runs more are left out: another
   build was going on, and in both versions up to 14% of the frames were late.
+- **Nor do messages of any height.** One run of the build before them and one with
+  them: 1.6 to 1.9 and 1.6 to 2.0 ms of work a frame, at most 0.1% late in both,
+  and CPU while playing 4.8 and 4.7%. The second round is left out: the screen
+  went off.
 
 ```sh
 cargo build --profile dist --features measure
