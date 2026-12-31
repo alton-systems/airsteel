@@ -44,6 +44,7 @@ actions!(
     studio,
     [
         Save,
+        Send,
         PlayOrStop,
         ShowNotes,
         ShowVersions,
@@ -60,6 +61,7 @@ pub fn keys() -> Vec<KeyBinding> {
     let notes = Some(ON_NOTES);
     vec![
         KeyBinding::new("ctrl-s", Save, None),
+        KeyBinding::new("ctrl-enter", Send, None),
         KeyBinding::new("ctrl-space", PlayOrStop, None),
         KeyBinding::new("ctrl-r", ShowNotes, None),
         KeyBinding::new("ctrl-shift-h", ShowVersions, None),
@@ -78,6 +80,10 @@ pub struct Studio {
     /// What the file has, as far as we know.
     saved: String,
     unsaved: bool,
+    /// What wasn't saved the last time, until somebody asks to hear it.
+    recovered: Option<String>,
+    /// The text is that, or was made from it: it isn't sent by itself.
+    pub(crate) waits: bool,
     /// Told that the file has changed, or that there is something to save, and
     /// asked again.
     warned: bool,
@@ -124,8 +130,8 @@ struct Marks {
 #[derive(Default)]
 struct Reading {
     last: u64,
-    /// The last one that was a save and is done.
-    saved: u64,
+    /// The last one that was for the engine and is done.
+    sent: u64,
     /// Those under way, with what was typed since each started.
     jobs: Vec<(u64, Vec<Edit>)>,
     /// One of them is of what is being typed. No more than one is, and if
@@ -259,13 +265,17 @@ impl Studio {
             path,
             saved: text.clone(),
             unsaved: shown != text,
+            recovered: (shown != text).then(|| shown.clone()),
+            waits: shown != text,
             warned: false,
             editor,
             history,
             run: None,
             news: match found {
                 Found::Same => None,
-                Found::Unsaved => Some("not saved the last time: ctrl-s saves it"),
+                Found::Unsaved => {
+                    Some("not saved the last time: ctrl-enter plays it, ctrl-s saves it")
+                }
                 Found::Outside => Some("the file was changed outside: undo gives what it was"),
                 Found::OutsideOverUnsaved => {
                     Some("the file was changed outside: undo gives what you hadn't saved")
@@ -301,7 +311,7 @@ impl Studio {
         };
         this.colour_text(&shown, cx);
         this.set_title(window);
-        this.read(text.clone(), true, window, cx);
+        this.read(text.clone(), true, cx);
         if shown != text {
             // The file is what plays, and the words of it are in this text.
             let change = Change::between(&text, &shown);
@@ -309,7 +319,7 @@ impl Studio {
                 at: change.at..change.at + change.removed.len(),
                 length: change.inserted.len(),
             });
-            this.read(shown, false, window, cx);
+            this.read(shown, false, cx);
         }
         this.tell(cx);
         this
@@ -348,6 +358,7 @@ impl Studio {
     fn typed(&mut self, edits: &[(InputEdit, Rope)], window: &mut Window, cx: &mut Context<Self>) {
         let text = self.text(cx);
         if *text != *self.history.text() {
+            self.try_again(cx);
             let now = cx.background_executor().now();
             let shape = Shape::of(edits, self.history.text(), &text);
             let goes_on = self.run.is_some_and(|run| run.goes_on(shape, now));
@@ -370,8 +381,10 @@ impl Studio {
             self.unsaved = unsaved;
             self.set_title(window);
         }
+        // Undone, there is nothing left of what came back.
+        self.waits &= unsaved;
         self.colour_text(&text, cx);
-        self.read(text.to_string(), false, window, cx);
+        self.read(text.to_string(), false, cx);
         cx.notify();
     }
 
@@ -423,8 +436,31 @@ impl Studio {
         self.unsaved = false;
         self.warned = false;
         self.set_title(window);
-        self.read(self.saved.clone(), true, window, cx);
+        self.send(&Send, window, cx);
+    }
+
+    /// The text is to be heard, from the next bar on.
+    fn send(&mut self, _: &Send, _: &mut Window, cx: &mut Context<Self>) {
+        self.recovered = None;
+        self.waits = false;
+        // What is said now is about this.
+        self.notes.refused = false;
+        self.read(self.text(cx).to_string(), true, cx);
         cx.notify();
+    }
+
+    /// So is what a gesture, an undo or a version left: nobody has to ask.
+    pub(crate) fn send_by_itself(&mut self, cx: &mut Context<Self>) {
+        // Once the editor has told of the change: a reading that started
+        // before would take it for a later one.
+        let studio = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = studio.update(cx, |this, cx| {
+                if !this.waits {
+                    this.read(this.text(cx).to_string(), true, cx);
+                }
+            });
+        });
     }
 
     fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
@@ -477,12 +513,16 @@ impl Studio {
         if let Some(change) = what(&mut self.history) {
             self.change(change, window, cx);
             self.ask(cx);
+            // It is there again.
+            self.waits |= self.recovered.as_deref() == Some(self.history.text());
+            self.send_by_itself(cx);
         }
     }
 
     /// Makes in the editor a change that the history has already.
     pub(crate) fn change(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
         self.run = None;
+        self.try_again(cx);
         let at = change.at..change.at + change.removed.len();
         // After what came back; but on a word that changed, for the notes.
         let cursor = match change.removed.is_empty() {
@@ -522,32 +562,31 @@ impl Studio {
         }
     }
 
-    /// Reads a score in the background: the file, if it was `saved`, or what
-    /// is being typed.
-    fn read(&mut self, text: String, saved: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Reads a score in the background: to be `sent` to the engine, or only for
+    /// the notes to show it.
+    fn read(&mut self, text: String, sent: bool, cx: &mut Context<Self>) {
         let reading = &mut self.reading;
-        if !saved && reading.live {
+        if !sent && reading.live {
             reading.again = true;
             return;
         }
-        reading.live |= !saved;
+        reading.live |= !sent;
         reading.last += 1;
         let job = reading.last;
         reading.jobs.push((job, Vec::new()));
         let read = cx.background_executor().spawn(async move {
             let read = Song::read(&text).map(Read::new);
-            read.map_err(|e| {
+            let read = read.map_err(|e| {
                 let at = e
                     .line
                     .map(|line| offset(&text, line, e.column.unwrap_or(1)));
                 (e, at)
-            })
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let read = read.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.done(job, saved, read, window, cx)
             });
+            (read, sent.then_some(text))
+        });
+        cx.spawn(async move |this, cx| {
+            let (read, sent) = read.await;
+            let _ = this.update(cx, |this, cx| this.done(job, sent, read, cx));
         })
         .detach();
     }
@@ -555,42 +594,45 @@ impl Studio {
     fn done(
         &mut self,
         job: u64,
-        saved: bool,
+        sent: Option<String>,
         read: Result<Read, (Error, Option<usize>)>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let reading = &mut self.reading;
         let at = reading.jobs.iter().position(|(id, _)| *id == job);
         let edits = at.map_or(Vec::new(), |at| reading.jobs.remove(at).1);
-        reading.live &= saved;
-        let late = job < reading.saved;
-        if saved && !late {
-            reading.saved = job;
+        let live = sent.is_none();
+        reading.live &= !live;
+        let late = job < reading.sent;
+        if !live && !late {
+            reading.sent = job;
         }
         match read {
             _ if late => {}
             Ok(mut read) => {
                 edits.iter().for_each(|edit| read.edit(edit));
-                self.trouble = None;
-                self.marks.trouble.clear(cx);
-                if saved {
+                // Why a gesture did nothing stays until something else is done.
+                if !self.notes.refused {
+                    self.trouble = None;
+                    self.marks.trouble.clear(cx);
+                }
+                if let Some(text) = sent {
                     self.tempo = read.song.to_json()["tempo"].as_f64();
-                    self.session.save(read);
+                    self.session.send(&text, read);
                     self.give();
                 } else {
                     self.session.read(read);
                 }
                 self.point(cx);
             }
-            // Half a word is no mistake: what is typed is judged when saved.
-            Err(_) if !saved => {}
+            // Half a word is no mistake: what is typed is judged when sent.
+            Err(_) if live => {}
             Err((e, at)) if edits.is_empty() => self.fail(e.to_string(), at, cx),
             Err((e, _)) => self.fail(e.to_string(), None, cx),
         }
-        if !saved && std::mem::take(&mut self.reading.again) {
+        if live && std::mem::take(&mut self.reading.again) {
             let text = self.text(cx).to_string();
-            self.read(text, false, window, cx);
+            self.read(text, false, cx);
         }
         cx.notify();
     }
@@ -641,7 +683,7 @@ impl Studio {
                 engine.play();
             }
         } else if self.trouble.is_none() {
-            self.fail("there is no score to play yet", None, cx);
+            self.fail("nothing to play yet: ctrl-enter sends the text", None, cx);
         }
         self.light(cx);
         cx.notify();
@@ -662,7 +704,7 @@ impl Studio {
         Ok(())
     }
 
-    /// The engine plays the last good save: at once, or from the next bar.
+    /// The engine plays the last good score sent: at once, or from the next bar.
     fn give(&mut self) {
         if let Some(engine) = &self.engine
             && let Some((id, read)) = self.session.give()
@@ -1151,6 +1193,7 @@ impl Studio {
             editor.set_selected_range(outcome.at.start..outcome.at.start, cx);
         });
         self.record(false, cx);
+        self.send_by_itself(cx);
         cx.notify();
     }
 
@@ -1251,8 +1294,12 @@ impl Studio {
 
     pub(crate) fn release(&mut self, cx: &mut Context<Self>) {
         let held = self.notes.held();
-        self.notes.drag = None;
-        self.notes.paint = None;
+        let drag = self.notes.drag.take().is_some_and(|drag| drag.wrote);
+        let paint = self.notes.paint.take().is_some_and(|paint| paint.wrote);
+        if drag || paint {
+            // Not before: half a gesture isn't to be heard.
+            self.send_by_itself(cx);
+        }
         if held {
             cx.notify();
         }
@@ -1347,10 +1394,15 @@ impl Studio {
                     .text_color(colour(theme::STEEL_100))
                     .child(self.name()),
             )
-            .when(self.unsaved, |header| {
-                header.child(div().text_color(colour(theme::INK_MUTED)).child("unsaved"))
-            })
-            .child(div().flex_1())
+            // In a narrow window this gives way, and nothing else does.
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .text_color(colour(theme::INK_MUTED))
+                    .children(self.standing()),
+            )
             .children(tempo.map(|tempo| {
                 let label = div().font_family(theme::CODE).text_size(px(12.0));
                 label.text_color(colour(theme::STEEL_500)).child(tempo)
@@ -1387,6 +1439,23 @@ impl Studio {
                     })
                     .child(self.close_button(cx))
             })
+    }
+
+    /// Whether what is here, what is saved and what plays are the same, if they
+    /// aren't.
+    fn standing(&self) -> Option<&'static str> {
+        let heard = self.session.heard();
+        let here = heard == Some(self.history.text());
+        let as_saved = heard == Some(self.saved.as_str());
+        Some(match (self.unsaved, here, as_saved) {
+            (false, true, _) => return None,
+            (true, true, _) => "unsaved \u{b7} plays this",
+            (true, false, true) => "unsaved \u{b7} plays the file",
+            (true, false, false) if heard.is_some() => "unsaved \u{b7} plays an older text",
+            (false, false, _) if heard.is_some() => "saved \u{b7} plays an older text",
+            (true, ..) => "unsaved \u{b7} plays nothing",
+            (false, ..) => "saved \u{b7} plays nothing",
+        })
     }
 
     fn close_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1735,6 +1804,7 @@ impl Studio {
                 "play"
             },
         ))
+        .child(key("ctrl-enter", "send"))
         .child(key("ctrl-s", "save"))
         .map(|line| match self.notes.full {
             _ if brief => line,
@@ -1793,6 +1863,7 @@ impl Render for Studio {
             .text_size(px(13.0))
             .text_color(ink)
             .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(Self::send))
             .on_action(cx.listener(Self::play_or_stop))
             .on_action(cx.listener(Self::show_notes))
             .on_action(cx.listener(Self::full_size))

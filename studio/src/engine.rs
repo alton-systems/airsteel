@@ -67,6 +67,13 @@ impl Engine {
         Ok((Self { requests }, said))
     }
 
+    /// One that only takes note of what it is asked.
+    #[cfg(test)]
+    pub fn deaf() -> (Self, std::sync::mpsc::Receiver<Value>) {
+        let (requests, asked) = channel();
+        (Self { requests }, asked)
+    }
+
     pub fn load(&self, id: u64, score: Value) {
         self.request(json!({"v": VERSION, "type": "load", "id": id, "score": score}));
     }

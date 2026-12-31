@@ -73,15 +73,18 @@ impl Studio {
             let _ = this.update_in(cx, |this, window, cx| match text {
                 Ok(text) => {
                     this.release(cx);
+                    // A version isn't what a crash left.
+                    this.waits = false;
                     let change = Change::between(this.history.text(), &text);
                     this.history.act(&text);
                     this.change(change, window, cx);
                     let said = format!(
-                        "the version of {}: save to hear it, undo to leave it",
+                        "the version of {}: undo leaves it, ctrl-s saves it",
                         time(&version)
                     );
                     this.notes.said = Some((said.into(), text.into()));
                     this.ask(cx);
+                    this.send_by_itself(cx);
                 }
                 Err(e) => this.fail(format!("the version can't be read: {e}"), None, cx),
             });

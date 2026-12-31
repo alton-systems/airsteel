@@ -187,7 +187,7 @@ Rust, on the same words.
 
 `studio/` uses the map, which closes 13 and 14 on its side too.
 
-- **The step that plays belongs to a score.** A save comes in at the next bar,
+- **The step that plays belongs to a score.** A change comes in at the next bar,
   and until then the old one plays, with its own words. So a score is loaded
   with an `id`, and the engine says it with each step.
 - **The places follow the typing.** What plays was read before the last few
