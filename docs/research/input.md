@@ -24,6 +24,8 @@ never destructive.
 |---|---|
 | What is wrong with today's takes? | The capture. The voice is about 8 dB **under** a low, irregular rumble. No step that was tried brings all of it back |
 | Do speech denoisers harm singing? | Not the notes. In that rumble they are what helps most: notes found go from 0.50 to 0.65 |
+| And his fan? | A low cut at 90 Hz, before anything else. With the voice 12 dB or more over it, nothing else helps. [Measured](#his-voice-and-his-fan) with the answer known |
+| Could a denoiser learn singing? | Yes, and cheaply: 6 minutes of training on free recordings gave 3 to 5 dB. More of it is a [question](#questions-for-gabriel) |
 | What do they harm? | The sound of everything else. RNNoise erases a whistle (0.77 to 0.01), DeepFilterNet a guitar (0.88 to 0.18), and both lose mouth percussion **even in a clean take** (0.91 to 0.55 and 0.53) |
 | So what matters most? | Knowing the kind of sound before cleaning it. It can be detected: with a small layer over today's classifier, 84% of takes are over 0.8 sure, and 1.3% of those wrong. The rest are asked |
 | The beat in the microphone? | airsteel knows what it played, so it can take it out afterwards, over the whole take: notes from 0.51 to 0.77, in a simulation. WebRTC's canceller makes them worse, 0.31 |
@@ -52,6 +54,10 @@ was no instrument.
 
 This comes before any other step. **A take that says at once "the noise is louder
 than you" is worth more than any cleaner below.**
+
+**It was a fan**, and he later recorded it alone. And he sang
+much quieter then: his voice is 22 dB louder in the later take, `voz-limpa.wav`
+(-20 LUFS). That does more than any cleaner here.
 
 What each cleaner does to them. There is no truth to compare with, so this is
 what is found while he performs, and before, when there is only noise:
@@ -304,6 +310,128 @@ others: his own whistle has it worse. It comes from the start of `voz.wav`.
 So for a voice recorded over someone else's music, nothing with a clear licence
 was found here. Over our own music, section 0 does it.
 
+### His voice and his fan
+
+Later he recorded the voice with no fan (`voz-limpa.wav`), and the fan alone
+(`so-ventilador.wav`). Added together, the right answer is known: 80 mixes of
+8 s, from four stretches of the voice and both halves of the fan. What learns the
+noise learns it from the other half. The voice is cut at 90 Hz: under that, it is
+his breath on the microphone.
+
+**SI-SDR**, in dB: the voice, over everything that isn't it. By how much louder
+than the fan the voice is:
+
+| | -6 | 0 | 6 | 12 | 18 | Notes found, -6 to 18 |
+|---|---|---|---|---|---|---|
+| Nothing | -6.2 | -0.2 | 5.8 | 11.8 | 17.8 | 0.68 to 0.92 |
+| **90 Hz cut alone** | -2.8 | 3.2 | 9.2 | **15.0** | **20.4** | 0.71 to 0.89 |
+| Noise profile, 12 dB | -3.5 | 2.7 | 8.1 | 12.6 | 16.7 | 0.70 to 0.85 |
+| RNNoise | 6.1 | 6.9 | 7.6 | 8.1 | 8.4 | 0.74 to 0.82 |
+| DeepFilterNet | 3.3 | 7.1 | 8.4 | 9.3 | 9.7 | 0.67 to 0.81 |
+| DeepFilterNet, no cut before | 0.6 | 5.0 | 8.0 | 8.6 | 9.2 | 0.59 to 0.80 |
+| DeepFilterNet, 12 dB at most | 2.8 | 7.7 | 10.4 | 11.9 | 12.6 | 0.77 to 0.84 |
+| **Harmonics only** (ours) | **6.9** | **9.3** | **10.8** | 12.0 | 12.6 | 0.76 to 0.84 |
+| Harmonics, then DeepFilterNet 12 dB | 6.6 | 8.5 | 9.7 | 10.5 | 10.9 | 0.74 to 0.83 |
+
+All but the first are after the 90 Hz cut, unless it says so.
+
+- **As he recorded them, the voice is some 30 dB over the fan**, and 15 over its
+  average, which a rare gust fills. There the cut is all it needs, and any model
+  makes it worse: they cost the voice more than the fan does.
+- **When the fan is as loud as the voice, harmonics only is best** on his voice.
+  On eight singers of vocadito with his fan, it and RNNoise are as good, 10.9 dB
+  each at 0, and DeepFilterNet has 9.7.
+- **Notes hardly depend on it.** From 0 dB up, no cleaner finds over 0.03 more than the
+  cut alone, and at 12 and 18 none does. Nobody wrote his notes down: these are
+  against what `melody` finds in the clean voice.
+- **A fixed noise profile never beats the cut**, since the gusts vary.
+- SI-SDR counts breath as voice. In the noise, the models take 7 to 10 dB off his
+  voice from 90 to 250 Hz, and some of that may be breath, which nobody would
+  miss. **The ear decides**: the files are `ventilador-0` to `-8`, in `ouvir/`.
+
+**The hole in `voz-4`, from 1.5 to 2.3 kHz, is opened by the rumble under 90 Hz.**
+What DeepFilterNet keeps of his voice, in dB, with the voice 12 dB over the fan:
+
+| | 500 Hz | 1 kHz | 1.25 kHz | 1.5 kHz | 1.9 kHz | 2.3 kHz | 3 kHz |
+|---|---|---|---|---|---|---|---|
+| Whole fan | -2.6 | -3.3 | **-5.1** | **-5.5** | **-4.2** | -3.1 | -3.0 |
+| Only the fan under 500 Hz | -2.4 | -3.1 | **-4.8** | **-5.4** | **-4.1** | -3.0 | -2.9 |
+| Whole fan, after the 90 Hz cut | -1.7 | -2.3 | -1.8 | -2.5 | -2.1 | -1.0 | -1.4 |
+
+- In the second row there is no noise up there at all, and the hole is the same.
+  The network takes what rumble it hears for a reason to turn down the middle too.
+- `voz-4` was made with no cut before. **With the cut, the hole closes.** The
+  original program does the same, less strongly: from 1.5 to 2.3 kHz it loses 4.8 dB
+  without the cut and 3.1 with it.
+- What is left is where the voice itself is weak, and it is: his has 16 dB less there
+  than in all. Of the weakest third of moments, 72% are turned down by over 6 dB, and
+  of the strongest, 25%.
+- With the fan as loud as the voice, the cut helps less: 5 to 6 dB are lost in the
+  whole range.
+
+### Teaching it to sing
+
+DeepFilterNet learnt from speech. Can it learn singing? **A small trial says yes,
+on free recordings; with a little of his own voice, it only seems to.** From its
+own weights, 1500 steps, **6 minutes on his RTX 3050** and 1.4 GB of its
+memory, with 21 minutes of [VocalSet](https://zenodo.org/records/10200775), his fan
+and noise we made. The second time, 17 s of his voice too. Tested on other seconds of
+his voice, the other half of the fan, and singers it never heard:
+
+| SI-SDR | His voice, -6 | 0 | 6 | 12 | 18 | Eight other singers, -6 | 0 | 6 |
+|---|---|---|---|---|---|---|---|---|
+| 90 Hz cut alone | -2.4 | 3.7 | 9.7 | 15.3 | **20.4** | -0.9 | 5.1 | 11.1 |
+| Harmonics only | 6.6 | 8.1 | 9.2 | 10.2 | 10.6 | 7.4 | 11.9 | 14.6 |
+| RNNoise | 4.4 | 3.9 | 4.4 | 5.1 | 5.5 | 8.1 | 11.4 | 13.6 |
+| DeepFilterNet | 4.2 | 5.7 | 6.5 | 6.8 | 6.9 | 7.6 | 10.7 | 13.8 |
+| Tuned on free singing | 7.3 | 8.2 | 9.0 | 9.5 | 9.8 | **12.6** | **15.9** | **18.6** |
+| Tuned, his voice too | **7.9** | **11.3** | **14.5** | **17.6** | 20.0 | 6.7 | 10.5 | 14.5 |
+
+These are four mixes at each level for his voice, and eight for the others. The
+original program and our PyTorch version of it score within 0.3 dB on his voice,
+and 1.0 on the others.
+
+- **Free singing alone** gives 3 dB on his voice and 5 on the others, and closes most of
+  the loss in the middle: from 2.9 dB to 0.6, with the fan as loud as the voice.
+- **His voice too** gives 4 to 13 dB on his, and nothing on the others. **Much of that
+  is that recording learnt by heart**, for the test is from the same one. On his first
+  take, which is another, it lets the gusts through:
+
+| `voz.wav`, after the 90 Hz cut | The noise before he sings | While he sings | Between them | Two trackers agree on the pitch for |
+|---|---|---|---|---|
+| Nothing more | -24 dBFS | -24 | 1 dB | 0.0 s |
+| Harmonics only | -36 | -37 | 0 dB | 1.2 s |
+| RNNoise | -75 | -42 | 33 dB | 2.1 s |
+| DeepFilterNet | -75 | -43 | 32 dB | 2.2 s |
+| Tuned on free singing | -67 | -43 | 24 dB | 2.3 s |
+| Tuned, his voice too | **-45** | -42 | **2 dB** | 2.1 s |
+
+- So 17 s of one take is too little of him, and **free singing alone is the one to go on
+  with**. It too leaves a little more noise than the original.
+- For that take, whose noise is louder than the voice, harmonics only isn't enough.
+- **Notes don't show it.** On the others they go from 0.69 to 0.75 at -6 dB, and by
+  0.04 at most above it; the voice alone gives 0.75.
+
+**Free singing there is.** Licences as each page gives them:
+
+| | Licence | |
+|---|---|---|
+| [VocalSet](https://zenodo.org/records/10200775) | CC BY 4.0 | 10 h, 20 professionals, mostly vowels; 2.4 GB |
+| [URSing](https://zenodo.org/records/6404999) | CC BY 4.0 | songs, the voice by itself; 16 GB, with video |
+| [SingBAP](https://zenodo.org/records/20744738) | CC BY 4.0 | 14 people, half of them beginners, also through a **laptop's microphone**; 8.7 GB |
+| [vocadito](https://zenodo.org/records/5578807) | CC BY 4.0 | small: kept for the tests |
+| [PJS](https://arxiv.org/abs/2006.02959) | CC BY-SA 4.0 | Japanese; its own page wasn't read |
+| [OpenSinger, M4Singer](https://arxiv.org/abs/2402.13071), [GTSinger](https://arxiv.org/abs/2409.13832), [Dagstuhl ChoirSet](https://zenodo.org/records/4618287), [ESMUC](https://zenodo.org/records/5848990), [Choral Singing Dataset](https://zenodo.org/records/2649950), [Cantoría](https://zenodo.org/records/5878677) | non-commercial | **out** |
+
+- The weights it starts from are DeepFilterNet's own, MIT or Apache-2.0. Ours would be
+  a new file, to be kept with its recipe and the credits CC BY asks for.
+- **How long the real thing takes**: the card goes through 104 s of sound each second,
+  so all of VocalSet is 6 minutes a pass, and 30 passes some 3 hours. The download is
+  slower: at the 0.2 MB/s Zenodo gave, 3 hours for VocalSet and a day for URSing.
+- Others found [the same](https://arxiv.org/abs/2607.11630): speech models taught to
+  sing do better than models that only ever heard singing, by 0.3 to 1.8 dB, but forget
+  some speech.
+
 ## 3. Level
 
 On 20 singers, all brought to -23 LUFS:
@@ -441,7 +569,7 @@ the text isn't decided either.
 ### A. Notes only
 
 ```scheme
-; From "voz.flac", as a voice: low cut 100 Hz, rnnoise. sha256:9b89d7c4.
+; From "voz.flac", as a voice: low cut 90 Hz, rnnoise. sha256:9b89d7c4.
 (track "voz" (instrument "synth") (notes (bars "d4:4@96 f4:2@90 ...")))
 ```
 
@@ -456,7 +584,7 @@ Least work; and the main wish, each recording isolated and level, isn't met.
     (kind "voice")
     (starts 3.692)               ; the second where the first bar is
     (without-the-beat)
-    (low-cut 100)
+    (low-cut 90)
     (denoise "rnnoise-0a8755f8")
     (loudness -23)
     (tune "d-minor" 0.8)))       ; only after he said yes
@@ -476,9 +604,9 @@ The steps, by kind:
 
 | | Voice | Whistle | Mouth percussion | Instrument |
 |---|---|---|---|---|
-| Low cut | 100 Hz | 500 Hz | 75 Hz | under its lowest note |
+| Low cut, before all else | 90 Hz | 500 Hz | 75 Hz | under its lowest note |
 | Hum | if found | if found | if found | if found |
-| Noise | RNNoise, if loud | profile, if steady | profile, if steady; if loud, RNNoise only to find the hits | profile, if steady |
+| Noise | nothing if the voice is 12 dB over it; else RNNoise | profile, if steady | profile, if steady; if loud, RNNoise only to find the hits | profile, if steady |
 | Loudness | yes | yes | yes | yes |
 | Slow leveller | proposed | proposed | no | proposed |
 | Tuning | proposed | proposed | no | no |
@@ -486,7 +614,7 @@ The steps, by kind:
 
 RNNoise and not DeepFilterNet, though the second found a few more notes: it turns
 down less of the voice, 10% against 25%, and takes a third of the time. The ear may
-say otherwise.
+say otherwise, and a DeepFilterNet [taught to sing](#teaching-it-to-sing) may beat both.
 
 ### C. One word, and a recipe with a version
 
@@ -505,18 +633,22 @@ to change one number he needs another form, and then there are two.
    voice with the noise as soon as he stops, and the kind,
    [detected or asked](#what-to-do).
 2. **Low cut, hum, loudness**, and the take as a track. No model yet.
-3. **RNNoise, for voices only.**
+3. **A denoiser, for voices only**, and only when the noise is less than 12 dB
+   under: RNNoise, or DeepFilterNet if he wants it taught to sing.
 4. **Tuning**, with Signalsmith Stretch, as a proposal.
 5. **Taking out the beat**, after a real test with his loudspeaker.
 
 ## Questions for Gabriel
 
-1. **What was touching the microphone?** A cable, clothes, a fan, wind? One more
-   take of each, with the microphone still, would tell how much of this chain is
-   needed at all.
+1. **Shall we teach DeepFilterNet to sing properly?** All of VocalSet, some 3 hours
+   on your card, after a slow download. It needs, from you, two or three takes from
+   other days, with no fan: to test with, first of all. If you can turn
+   the fan off, you need none of this.
 2. **Which files sound right?** In `ouvir/`, start with these:
    `voz-1`, `-3`, `-4` and `-7`; `assobio-1` and `-4`; `batida-boca-1` and `-4`;
-   `singer1-tuned-*` against `singer1-0`.
+   `singer1-tuned-*` against `singer1-0`. And, for the fan, `ventilador-0` to `-8`:
+   which is nearest to `-0`, and which is nicest? `ventilador-real-0` and `-1` are how
+   it was in your room.
 3. **More of your mouth percussion**, a few takes with the microphone still. It is
    the one kind of yours the classifier misses, and there is only one take.
 4. **Weights trained partly on non-commercial data**: are they in or out? In, we
@@ -549,6 +681,8 @@ each model 2. Times are for the whole step, some of them with files written in b
   and 0.1 s, a hit within 0.05 s.
 - **Basic Pitch learnt from GuitarSet**, so the guitar's figures flatter it. What
   compares the cleaners is the difference between rows.
+- **The scripts** are in [`tools/research/`](../../tools/research/): `kind/` for
+  section 1, `clean/` for his voice and his fan. The older ones weren't kept.
 - **For the kinds**: all 40 of vocadito's recordings and the 28 improvisations of
   AVP's own-sounds part; 10 of GuitarSet; 23 of
   [Medley-solos-DB](https://zenodo.org/records/1344103) (CC BY 4.0: clarinet,
