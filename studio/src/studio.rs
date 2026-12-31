@@ -817,9 +817,9 @@ impl Studio {
     /// The engine plays the last good score sent: at once, or from the next bar.
     fn give(&mut self) {
         if let Some(engine) = &self.engine
-            && let Some((id, read, silent)) = self.session.give()
+            && let Some((id, read, silent, bar)) = self.session.give()
         {
-            engine.load(id, read.song.to_json(), silent);
+            engine.load(id, read.song.to_json(), silent, bar);
         }
     }
 

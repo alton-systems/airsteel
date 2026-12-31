@@ -1681,3 +1681,30 @@ fn the_roll_opens_around_its_notes(cx: &mut TestAppContext) {
     let (low, high) = hands.in_view();
     assert!(low <= 24 || high >= 96, "{low}..{high}");
 }
+
+/// A song that plays, and changes before the place that is heard.
+#[gpui::test]
+fn who_edits_the_verse_stays_in_it(cx: &mut TestAppContext) {
+    let song = folder().join("a.airs");
+    let source = "(tempo 120)\n(steps-per-bar 1)\n(track \"a\" (instrument \"hat\"))\n\
+        (define intro (section \"intro\" 4 (play \"a\" \"x\")))\n\
+        (define verse (section \"verse\" 4 (play \"a\" \"X\")))\n(song intro verse)\n";
+    std::fs::write(&song, source).unwrap();
+    let mut hands = Hands::open(&song, cx);
+    let (engine, asked) = Engine::deaf();
+    hands
+        .studio
+        .update(hands.cx, |this, _| this.engine = Some(engine));
+    hands.press("ctrl-space");
+    let load = asked.try_iter().next().unwrap();
+    assert!(load.get("bar").is_none());
+    let id = load["id"].as_u64().unwrap();
+    let (bar, step) = (6, 1);
+    hands.hear(Said::Step { id, bar, step });
+    hands.cursor(source.find("4 (play").unwrap() + 1);
+    hands.press("backspace");
+    hands.types("2");
+    hands.press("ctrl-enter");
+    let load = asked.try_iter().find(|asked| asked["type"] == "load");
+    assert_eq!(load.unwrap()["bar"], 5);
+}
