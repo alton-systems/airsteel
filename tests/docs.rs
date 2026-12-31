@@ -94,7 +94,7 @@ fn the_messages_in_the_docs_are_good() {
     let [requests, replies] = docs[..] else {
         panic!("requests and replies in docs/protocol.md")
     };
-    assert_eq!(requests.lines().count(), 6);
+    assert_eq!(requests.lines().count(), 9);
     for line in requests.lines() {
         Request::parse(line).unwrap();
     }

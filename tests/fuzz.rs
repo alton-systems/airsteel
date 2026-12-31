@@ -14,7 +14,7 @@ use airsteel_engine::link::Step;
 use airsteel_engine::program::Program;
 use airsteel_engine::protocol::{Request, read_line};
 use airsteel_engine::sample::{SampleBank, decode_wav};
-use airsteel_engine::score::{Score, Tempo};
+use airsteel_engine::score::{Score, Tempo, Tracks};
 use airsteel_engine::voice::VOICES;
 use common::{Rig, tmp, wav};
 
@@ -58,12 +58,15 @@ const BASS_808: &str = "tempo = 130\nsteps_per_bar = 8\nswing = 60\n[[track]]\n\
      duck_release = 0.1\nnotes = \"33:3@110~ 36:2 .:2 40~\"\n\
      [[track]]\nname = \"kick\"\ninstrument = \"kick\"\nsteps = \"X.o*3xX*8...\"\n";
 
-const REQUESTS: [&str; 7] = [
+const REQUESTS: [&str; 10] = [
     r#"{"v":1,"type":"load","score":{"tempo":120,"steps_per_bar":4,"track":[{"instrument":"kick","steps":"x..."},{"instrument":"synth","wave":"sine","notes":"60+64:2@90 . 36","gain":0.5}]}}"#,
     r#"{"v":1,"type":"load","id":7,"score":{"tempo":90,"steps_per_bar":2}}"#,
     r#"{"v":1,"type":"play"}"#,
     r#"{"v":1,"type":"stop"}"#,
     r#"{"v":1,"type":"tempo","bpm":99.5}"#,
+    r#"{"v":1,"type":"load","id":7,"mute":[0,63],"score":{"tempo":90,"steps_per_bar":2}}"#,
+    r#"{"v":1,"type":"mute","id":7,"tracks":[1,2]}"#,
+    r#"{"v":1,"type":"gain","track":3,"gain":1.5}"#,
     r#"{"v":1,"type":"load","score":{"tempo":20,"steps_per_bar":1}}"#,
     r#"{"v":1,"type":"load","id":8,"bar":17,"score":{"tempo":90,"steps_per_bar":2,"track":[{"instrument":"hat","steps":"x."}]}}"#,
 ];
@@ -225,6 +228,10 @@ enum Action {
     Stop,
     /// In thousandths of a BPM.
     Tempo(u32),
+    /// The place of the only track muted, of this score or of all.
+    Mute(Option<u64>, usize),
+    /// A track's, in thousandths.
+    Gain(Option<u64>, usize, u32),
     /// This many frames pass, in one callback.
     Run(usize),
 }
@@ -235,7 +242,14 @@ impl Action {
             0..=2 => Self::Load(rng.next() % 100_000),
             3..=4 => Self::Play,
             5 => Self::Stop,
-            6..=7 => Self::Tempo(20_000 + rng.below(380_001) as u32),
+            6 => Self::Tempo(20_000 + rng.below(380_001) as u32),
+            7 => {
+                let of = [None, Some(rng.next() % 100_000)][rng.below(2)];
+                match rng.below(2) {
+                    0 => Self::Mute(of, rng.below(64)),
+                    _ => Self::Gain(of, rng.below(6), rng.below(2_001) as u32),
+                }
+            }
             8..=9 => Self::Run(1 + rng.below(40)),
             _ => Self::Run(1 + rng.below(4_000)),
         }
@@ -247,6 +261,8 @@ impl Action {
             Self::Play => "play".into(),
             Self::Stop => "stop".into(),
             Self::Tempo(milli) => format!("tempo {milli}"),
+            Self::Mute(of, track) => format!("mute {track}{}", id_at_the_end(of)),
+            Self::Gain(of, track, gain) => format!("gain {track} {gain}{}", id_at_the_end(of)),
             Self::Run(frames) => format!("run {frames}"),
         }
     }
@@ -254,12 +270,21 @@ impl Action {
     fn from_line(line: &str) -> Self {
         let mut words = line.split(' ');
         let verb = words.next().unwrap();
-        let mut number = || words.next().unwrap().parse::<u64>().unwrap();
+        let mut maybe = || words.next().map(|word| word.parse::<u64>().unwrap());
+        let mut number = || maybe().unwrap();
         match verb {
             "load" => Self::Load(number()),
             "play" => Self::Play,
             "stop" => Self::Stop,
             "tempo" => Self::Tempo(number() as u32),
+            "mute" => {
+                let track = number() as usize;
+                Self::Mute(maybe(), track)
+            }
+            "gain" => {
+                let (track, gain) = (number() as usize, number() as u32);
+                Self::Gain(maybe(), track, gain)
+            }
             "run" => Self::Run(number() as usize),
             _ => panic!("what is {line:?}?"),
         }
@@ -288,6 +313,10 @@ struct Expected {
     beats: u32,
     steps_per_bar: u32,
     tracks: Vec<ExpectedTrack>,
+}
+
+fn id_at_the_end(of: Option<u64>) -> String {
+    of.map_or(String::new(), |of| format!(" {of}"))
 }
 
 fn id_of(seed: u64) -> Option<u64> {
@@ -466,7 +495,8 @@ impl Model {
                     score.milli_bpm = milli;
                 }
             }
-            Action::Run(_) => {}
+            // What is heard changes, and never what plays, nor when.
+            Action::Mute(..) | Action::Gain(..) | Action::Run(_) => {}
         }
     }
 
@@ -626,6 +656,8 @@ fn session(rate: u32, actions: &[Action]) {
             Action::Tempo(milli) => rig
                 .controller
                 .tempo(Tempo::from_bpm(f64::from(milli) / 1000.0).unwrap()),
+            Action::Mute(of, track) => rig.controller.mute(of, Tracks::new(&[track]).unwrap()),
+            Action::Gain(of, track, gain) => rig.controller.gain(of, track, gain as f32 / 1000.0),
             Action::Run(frames) => {
                 let mut out = vec![0f32; frames * 2];
                 let mut log = Vec::new();

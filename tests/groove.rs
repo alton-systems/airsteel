@@ -4,6 +4,7 @@
 
 mod common;
 
+use airsteel_engine::score::Tracks;
 use common::{Rig, frame_of, swung_frame_of, wav};
 
 const RATE: u32 = 48_000;
@@ -373,4 +374,24 @@ fn a_note_slid_into_is_no_hit() {
     let level = |tie: &str| play(&score(tie), 2 * RATE as usize + 200)[2 * RATE as usize + 150][0];
     assert!(close(level("~"), CENTRE));
     assert!(level("") < CENTRE * 0.4);
+}
+
+/// In some DAWs a solo stops what the ducking listens to, and the pumping
+/// goes. Here only the sound of the muted track does.
+#[test]
+fn a_muted_kick_still_ducks() {
+    let score = ducked("duck = \"kick\"", ".X.X", "").replace(
+        "instrument = \"kick\"\ngain = 0",
+        "instrument = \"kick\"\ngain = 0.8",
+    );
+    let silent = play(&ducked("duck = \"kick\"", ".X.X", ""), RATE as usize * 4);
+    let mut rig = Rig::new(RATE);
+    rig.load(&score);
+    let kick = Tracks::new(&[1]).unwrap();
+    rig.controller.mute(None, kick).unwrap();
+    rig.controller.play().unwrap();
+    rig.run(RATE as usize * 4, 256);
+    assert_eq!(rig.out, silent, "as with a kick that makes no sound");
+    let lowest = rig.out[RATE as usize..].iter().map(|f| f[0]);
+    assert!(lowest.fold(1.0, f32::min) < CENTRE * 0.6);
 }

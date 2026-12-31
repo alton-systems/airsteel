@@ -6,7 +6,7 @@ use rtrb::{Consumer, Producer, PushError, RingBuffer};
 
 use crate::engine::{Engine, Happening};
 use crate::program::Program;
-use crate::score::Tempo;
+use crate::score::{Tempo, Tracks};
 use crate::sequencer::Retired;
 
 const COMMANDS: usize = 64;
@@ -22,6 +22,8 @@ enum Command {
     Play,
     Stop,
     Tempo(Tempo),
+    Mute(Option<u64>, Tracks),
+    Gain(Option<u64>, usize, f32),
 }
 
 /// The audio thread didn't take the commands before: it is stuck or gone.
@@ -92,6 +94,17 @@ impl Controller {
 
     pub fn tempo(&mut self, tempo: Tempo) -> Result<(), Busy> {
         self.send(Command::Tempo(tempo))
+    }
+
+    /// At once, for the scores loaded with that id, or for all: these tracks
+    /// aren't heard, and the others are.
+    pub fn mute(&mut self, of: Option<u64>, muted: Tracks) -> Result<(), Busy> {
+        self.send(Command::Mute(of, muted))
+    }
+
+    /// The same, for how loud a track is.
+    pub fn gain(&mut self, of: Option<u64>, track: usize, gain: f32) -> Result<(), Busy> {
+        self.send(Command::Gain(of, track, gain))
     }
 
     fn send(&mut self, command: Command) -> Result<(), Busy> {
@@ -178,6 +191,14 @@ impl Callback {
                 }
                 Command::Tempo(tempo) => {
                     self.engine.set_tempo(tempo);
+                    continue;
+                }
+                Command::Mute(of, muted) => {
+                    self.engine.mute(of, muted);
+                    continue;
+                }
+                Command::Gain(of, track, gain) => {
+                    self.engine.set_gain(of, track, gain);
                     continue;
                 }
             };

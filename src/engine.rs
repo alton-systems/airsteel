@@ -4,7 +4,7 @@
 
 use crate::clock::StepTime;
 use crate::program::{Program, ProgramTrack};
-use crate::score::{MAX_TRACKS, Note, Swing, Tempo};
+use crate::score::{MAX_TRACKS, Note, Swing, Tempo, Tracks};
 use crate::sequencer::{Retired, Sequencer};
 use crate::voice::VoicePool;
 
@@ -96,6 +96,23 @@ impl Engine {
         self.sequencer.set_tempo(tempo);
     }
 
+    /// At once, of the scores loaded with that id, or of all: only these tracks
+    /// are muted. What still sounds of a score that was replaced counts too.
+    pub fn mute(&mut self, of: Option<u64>, muted: Tracks) {
+        self.sequencer.programs(of).for_each(|p| p.mute(muted));
+        self.voices.mute(of, muted);
+    }
+
+    /// The same, for how loud a track is.
+    pub fn set_gain(&mut self, of: Option<u64>, track: usize, gain: f32) {
+        for program in self.sequencer.programs(of) {
+            if let Some(track) = program.tracks.get_mut(track) {
+                track.gain = gain;
+            }
+        }
+        self.voices.set_gain(of, track, gain);
+    }
+
     pub fn sounding_voices(&self) -> usize {
         self.voices.sounding()
     }
@@ -153,9 +170,10 @@ impl Engine {
             step: start.step,
             swapped: start.swapped,
         });
+        let id = self.sequencer.program().and_then(|p| p.id);
         let tracks = self.sequencer.program().map_or(&[][..], |p| &p.tracks);
         if start.swapped || start.steps_since_start == 0 {
-            self.voices.new_program(tracks);
+            self.voices.new_program(id, tracks);
         }
         self.voices.step(&start.time);
         self.step = start.steps_since_start;

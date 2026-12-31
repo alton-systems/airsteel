@@ -87,9 +87,16 @@ impl Sequencer {
     /// From the next step on: the one sounding keeps its length. A score
     /// waiting for its bar takes the tempo too, since this came later.
     pub fn set_tempo(&mut self, tempo: Tempo) {
-        for program in [&mut self.current, &mut self.pending].into_iter().flatten() {
+        for program in self.programs(None) {
             program.tempo = tempo;
         }
+    }
+
+    /// Those here that were loaded with that id, or all of them.
+    pub fn programs(&mut self, of: Option<u64>) -> impl Iterator<Item = &mut Program> {
+        let here = [&mut self.current, &mut self.pending].into_iter().flatten();
+        here.map(|program| &mut **program)
+            .filter(move |program| of.is_none() || program.id == of)
     }
 
     /// 0 when a step is due now, `None` when stopped.

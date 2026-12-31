@@ -5,7 +5,7 @@
 mod common;
 
 use airsteel_engine::realtime::AudioThread;
-use airsteel_engine::score::Tempo;
+use airsteel_engine::score::{Tempo, Tracks};
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use common::{Rig, wav};
 
@@ -59,6 +59,14 @@ fn the_callback_never_allocates() {
                 .controller
                 .tempo(Tempo::from_bpm(f64::from(100 + round % 200)).unwrap())
                 .unwrap(),
+            2 => rig
+                .controller
+                .mute(None, Tracks::new(&[0, round as usize % 10]).unwrap())
+                .unwrap(),
+            4 => {
+                rig.controller.mute(None, Tracks::default()).unwrap();
+                rig.controller.gain(None, 4, 0.7).unwrap();
+            }
             7 if round % 5 == 0 => rig.controller.stop().unwrap(),
             9 => {
                 // The last handles on some samples are now the voices'.

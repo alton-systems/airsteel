@@ -16,11 +16,12 @@ use fundsp::prelude::{
 use crate::clock::StepTime;
 use crate::program::{ProgramTrack, Sound};
 use crate::sample::Sample;
-use crate::score::{Adsr, Duck, MAX_TRACKS, Note, Swing, Synth, Wave};
+use crate::score::{Adsr, Duck, MAX_TRACKS, Note, Swing, Synth, Tracks, Wave};
 
 pub const VOICES: usize = 64;
 
-/// How long a voice takes to go silent on a stop.
+/// How long a voice takes to go silent on a stop, or to get as loud as its
+/// track has just been made.
 const STOP_SECONDS: f32 = 0.010;
 /// How fast the step left by a voice cut short dies away.
 const RESIDUE_SECONDS: f32 = 0.003;
@@ -36,6 +37,8 @@ pub struct VoicePool {
     sample_rate: f32,
     voices: Box<[Voice]>,
     started: u64,
+    /// The id of the score that plays.
+    score: Option<u64>,
     /// One for each track. A voice takes a copy along, to finish on its own
     /// if another score comes in.
     dips: [Dip; MAX_TRACKS],
@@ -52,6 +55,7 @@ impl VoicePool {
             sample_rate,
             voices: (0..VOICES).map(|_| Voice::new(sample_rate)).collect(),
             started: 0,
+            score: None,
             dips: [Dip::default(); MAX_TRACKS],
             residue: [0.0; 2],
             residue_decay: (-1.0 / (RESIDUE_SECONDS * sample_rate)).exp(),
@@ -64,13 +68,37 @@ impl VoicePool {
 
     /// Another score's tracks: the voices that sound are no longer theirs,
     /// and just finish.
-    pub fn new_program(&mut self, tracks: &[ProgramTrack]) {
+    pub fn new_program(&mut self, id: Option<u64>, tracks: &[ProgramTrack]) {
+        self.score = id;
         for voice in &mut self.voices {
             voice.track = None;
         }
         for (dip, track) in self.dips.iter_mut().zip(tracks) {
             *dip = Dip::new(track.duck, self.sample_rate);
         }
+    }
+
+    /// Only these tracks aren't heard, of the score with that id, or of any.
+    pub fn mute(&mut self, of: Option<u64>, muted: Tracks) {
+        let rate = self.sample_rate;
+        for voice in self.voices_of(of) {
+            voice.muted = muted.has(voice.place);
+            voice.level(rate);
+        }
+    }
+
+    pub fn set_gain(&mut self, of: Option<u64>, track: usize, gain: f32) {
+        let rate = self.sample_rate;
+        for voice in self.voices_of(of).filter(|v| v.place == track) {
+            voice.gain = gain;
+            voice.level(rate);
+        }
+    }
+
+    /// Those that finish, of a score that was replaced, are still its own.
+    fn voices_of(&mut self, of: Option<u64>) -> impl Iterator<Item = &mut Voice> {
+        let sounding = self.voices.iter_mut().filter(|v| v.is_sounding());
+        sounding.filter(move |v| of.is_none() || v.score == of)
     }
 
     /// The track that `track` makes room for has hit.
@@ -126,6 +154,8 @@ impl VoicePool {
         self.started += 1;
         voice.start(playing, note, self.sample_rate);
         voice.track = Some(track);
+        voice.place = track;
+        voice.score = self.score;
         voice.dip = self.dips[track];
         voice.age = self.started;
         true
@@ -179,6 +209,9 @@ struct Voice {
     playing: Playing,
     /// Whose it is, until another score comes in.
     track: Option<usize>,
+    /// The same, and it stays: with the id of its score.
+    place: usize,
+    score: Option<u64>,
     /// Which start this was, to tell the oldest.
     age: u64,
     /// Steps until the one the note is released in.
@@ -187,7 +220,11 @@ struct Voice {
     swing: Swing,
     /// Frames until it is released, once in that step.
     release_in: Option<u64>,
-    gains: [f32; 2],
+    pan: [f32; 2],
+    gain: f32,
+    muted: bool,
+    /// The gain, or 0 if it is muted, and the way there.
+    loudness: Line,
     intensity: Line,
     drive: Drive,
     dip: Dip,
@@ -237,11 +274,16 @@ impl Voice {
         let mut voice = Self {
             playing: Playing::Nothing,
             track: None,
+            place: 0,
+            score: None,
             age: 0,
             held: 0,
             swing: Swing::STRAIGHT,
             release_in: None,
-            gains: [0.0; 2],
+            pan: [0.0; 2],
+            gain: 0.0,
+            muted: false,
+            loudness: Line::default(),
             intensity: Line::default(),
             drive: Drive::new(0.0),
             dip: Dip::default(),
@@ -292,7 +334,10 @@ impl Voice {
         self.held = note.length;
         self.swing = track.swing;
         self.release_in = None;
-        self.gains = [track.left, track.right];
+        self.pan = track.pan;
+        self.gain = track.gain;
+        self.muted = track.muted;
+        self.loudness = Line::at(self.target());
         self.intensity = Line::at(note.intensity);
         self.drive = Drive::new(track.drive);
         self.last = [0.0; 2];
@@ -340,6 +385,19 @@ impl Voice {
         };
     }
 
+    /// How loud it is to be.
+    fn target(&self) -> f32 {
+        if self.muted { 0.0 } else { self.gain }
+    }
+
+    /// Goes there from wherever it is.
+    fn level(&mut self, rate: f32) {
+        let to = self.target();
+        if to != self.loudness.to {
+            self.loudness = Line::new(self.loudness.value(), to, STOP_SECONDS * rate);
+        }
+    }
+
     /// Goes on as another note, from wherever it is.
     fn slide(&mut self, note: &Note, glide: f32, rate: f32) {
         self.held = note.length;
@@ -375,7 +433,9 @@ impl Voice {
         };
         let [left, right] = [left, right].map(|sample| self.drive.shape(sample));
         let level = self.intensity.next() * self.dip.next() * self.fade;
-        self.last = [left * self.gains[0] * level, right * self.gains[1] * level];
+        let loudness = self.loudness.next();
+        let [to_left, to_right] = self.pan.map(|pan| loudness * pan);
+        self.last = [left * to_left * level, right * to_right * level];
         if self.stopping {
             self.fade -= self.fade_per_frame;
         }
