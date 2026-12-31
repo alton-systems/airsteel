@@ -34,6 +34,12 @@ use crate::versions::Versions;
 
 const HEADER: f32 = 46.0;
 const STATUS: f32 = 28.0;
+/// Narrower than this, the state is a word, and the keys give way to what is
+/// said.
+const NARROW: f32 = 1100.0;
+/// What all the keys at the bottom take, and what a late sound takes besides.
+const KEYS: f32 = 750.0;
+const LATE: f32 = 190.0;
 /// The notes: their title, and themselves.
 const TITLE: f32 = 32.0;
 const NOTES: f32 = 290.0;
@@ -80,10 +86,9 @@ pub struct Studio {
     /// What the file has, as far as we know.
     saved: String,
     unsaved: bool,
-    /// What wasn't saved the last time, until somebody asks to hear it.
+    /// What wasn't saved the last time, until it is heard: with a gesture on
+    /// it, or because somebody asked. Alone, it isn't sent by itself.
     recovered: Option<String>,
-    /// The text is that, or was made from it: it isn't sent by itself.
-    pub(crate) waits: bool,
     /// Told that the file has changed, or that there is something to save, and
     /// asked again.
     warned: bool,
@@ -266,7 +271,6 @@ impl Studio {
             saved: text.clone(),
             unsaved: shown != text,
             recovered: (shown != text).then(|| shown.clone()),
-            waits: shown != text,
             warned: false,
             editor,
             history,
@@ -381,8 +385,6 @@ impl Studio {
             self.unsaved = unsaved;
             self.set_title(window);
         }
-        // Undone, there is nothing left of what came back.
-        self.waits &= unsaved;
         self.colour_text(&text, cx);
         self.read(text.to_string(), false, cx);
         cx.notify();
@@ -442,23 +444,37 @@ impl Studio {
 
     /// The text is to be heard, from the next bar on.
     fn send(&mut self, _: &Send, _: &mut Window, cx: &mut Context<Self>) {
-        self.recovered = None;
-        self.waits = false;
+        self.hear_recovered();
         // What is said now is about this.
         self.notes.refused = false;
         self.read(self.text(cx).to_string(), true, cx);
         cx.notify();
     }
 
-    /// So is what a gesture, an undo or a version left: nobody has to ask.
+    /// What came back no longer waits, and the line at the bottom that said so
+    /// goes.
+    fn hear_recovered(&mut self) {
+        if self.recovered.take().is_some() && self.watch != Watch::Told {
+            self.news = None;
+        }
+    }
+
+    /// So is what a gesture left, with all that is in the editor.
+    fn send_gesture(&mut self, cx: &mut Context<Self>) {
+        self.hear_recovered();
+        self.send_by_itself(cx);
+    }
+
+    /// And what an undo or a version left: nobody has to ask.
     pub(crate) fn send_by_itself(&mut self, cx: &mut Context<Self>) {
         // Once the editor has told of the change: a reading that started
         // before would take it for a later one.
         let studio = cx.weak_entity();
         cx.defer(move |cx| {
             let _ = studio.update(cx, |this, cx| {
-                if !this.waits {
-                    this.read(this.text(cx).to_string(), true, cx);
+                let text = this.text(cx);
+                if this.recovered.as_deref() != Some(&*text) {
+                    this.read(text.to_string(), true, cx);
                 }
             });
         });
@@ -514,8 +530,6 @@ impl Studio {
         if let Some(change) = what(&mut self.history) {
             self.change(change, window, cx);
             self.ask(cx);
-            // It is there again.
-            self.waits |= self.recovered.as_deref() == Some(self.history.text());
             self.send_by_itself(cx);
         }
     }
@@ -1194,7 +1208,7 @@ impl Studio {
             editor.set_selected_range(outcome.at.start..outcome.at.start, cx);
         });
         self.record(false, cx);
-        self.send_by_itself(cx);
+        self.send_gesture(cx);
         cx.notify();
     }
 
@@ -1295,11 +1309,16 @@ impl Studio {
 
     pub(crate) fn release(&mut self, cx: &mut Context<Self>) {
         let held = self.notes.held();
-        let drag = self.notes.drag.take().is_some_and(|drag| drag.wrote);
-        let paint = self.notes.paint.take().is_some_and(|paint| paint.wrote);
-        if drag || paint {
-            // Not before: half a gesture isn't to be heard.
-            self.send_by_itself(cx);
+        let drag = self.notes.drag.take();
+        let drag = drag.filter(|drag| drag.wrote).map(|drag| drag.text);
+        let paint = self.notes.paint.take();
+        let paint = paint.filter(|paint| paint.wrote).map(|paint| paint.text);
+        // Not before: half a gesture isn't to be heard. And one that went back
+        // to where it began did nothing.
+        if let Some(before) = drag.or(paint)
+            && before != self.text(cx)
+        {
+            self.send_gesture(cx);
         }
         if held {
             cx.notify();
@@ -1390,26 +1409,31 @@ impl Studio {
                     ),
             )
             .child(div().w(px(1.0)).h(px(18.0)).bg(colour(theme::LINE)))
+            // In a narrow window the name gives way, and nothing else does.
             .child(
                 div()
+                    .min_w(px(0.0))
+                    .truncate()
                     .text_color(colour(theme::STEEL_100))
                     .child(self.name()),
             )
-            // In a narrow window this gives way, and nothing else does.
-            .child(
+            .children(self.standing(narrow(window)).map(|standing| {
                 div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .truncate()
+                    .debug_selector(|| "standing".into())
+                    .flex_none()
                     .text_color(colour(theme::INK_MUTED))
-                    .children(self.standing()),
-            )
+                    .child(standing)
+            }))
+            .child(div().flex_1())
             .children(tempo.map(|tempo| {
-                let label = div().font_family(theme::CODE).text_size(px(12.0));
+                let label = div().flex_none().font_family(theme::CODE);
+                let label = label.text_size(px(12.0));
                 label.text_color(colour(theme::STEEL_500)).child(tempo)
             }))
             .child(
                 div()
+                    .debug_selector(|| "readout".into())
+                    .flex_none()
                     .font_family(theme::CODE)
                     .text_size(px(12.0))
                     .px(px(10.0))
@@ -1443,25 +1467,31 @@ impl Studio {
     }
 
     /// Whether what is here, what is saved and what plays are the same, if they
-    /// aren't.
-    fn standing(&self) -> Option<&'static str> {
+    /// aren't. In short, `*` is for unsaved, as in the window's title.
+    fn standing(&self, short: bool) -> Option<&'static str> {
         let heard = self.session.heard();
         let here = heard == Some(self.history.text());
         let as_saved = heard == Some(self.saved.as_str());
-        Some(match (self.unsaved, here, as_saved) {
+        let (long, brief) = match (self.unsaved, here, as_saved) {
             (false, true, _) => return None,
-            (true, true, _) => "unsaved \u{b7} plays this",
-            (true, false, true) => "unsaved \u{b7} plays the file",
-            (true, false, false) if heard.is_some() => "unsaved \u{b7} plays an older text",
-            (false, false, _) if heard.is_some() => "saved \u{b7} plays an older text",
-            (true, ..) => "unsaved \u{b7} plays nothing",
-            (false, ..) => "saved \u{b7} plays nothing",
-        })
+            (true, true, _) => ("unsaved \u{b7} plays this", "* \u{25b6} this"),
+            (true, false, true) => ("unsaved \u{b7} plays the file", "* \u{25b6} file"),
+            (true, false, false) if heard.is_some() => {
+                ("unsaved \u{b7} plays an older text", "* \u{25b6} older")
+            }
+            (false, false, _) if heard.is_some() => {
+                ("saved \u{b7} plays an older text", "\u{25b6} older")
+            }
+            (true, ..) => ("unsaved \u{b7} plays nothing", "* \u{25b6} nothing"),
+            (false, ..) => ("saved \u{b7} plays nothing", "\u{25b6} nothing"),
+        };
+        Some(if short { brief } else { long })
     }
 
     fn close_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("close")
+            .flex_none()
             .size(px(24.0))
             .flex()
             .items_center()
@@ -1508,6 +1538,7 @@ impl Studio {
         );
         div()
             .id("play")
+            .flex_none()
             .size(px(30.0))
             .p(px(2.0))
             .rounded_full()
@@ -1730,12 +1761,21 @@ impl Studio {
 
     fn status(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let corners = gpui_component::window_corner_radii(window, cx);
+        // A long message takes more lines, upwards and over what is there: if
+        // the notes moved, they would run away from the pointer.
         let line = div()
-            .h(px(STATUS))
+            .debug_selector(|| "status".into())
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .w_full()
+            .min_h(px(STATUS))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .rounded_bl(corners.bottom_left)
             .rounded_br(corners.bottom_right)
-            .flex_none()
             .px(px(16.0))
+            .py(px(3.0))
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -1744,6 +1784,10 @@ impl Studio {
             .border_color(colour(theme::LINE))
             .text_size(px(12.0))
             .text_color(colour(theme::STEEL_500));
+        let message = || {
+            let message = div().debug_selector(|| "message".into());
+            message.flex_1().min_w(px(0.0))
+        };
         let line = match &self.trouble {
             Some((why, at)) => {
                 let at = *at;
@@ -1755,11 +1799,8 @@ impl Studio {
                         .bg(colour(theme::RECORD)),
                 )
                 .child(
-                    div()
+                    message()
                         .id("trouble")
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .truncate()
                         .font_family(theme::CODE)
                         .text_color(colour(theme::STEEL_100))
                         .when_some(at, |why, at| {
@@ -1776,12 +1817,10 @@ impl Studio {
                 )
             }
             None if let Some((said, _)) = &self.notes.said => {
-                line.child(div().flex_1().min_w(px(0.0)).truncate().child(said.clone()))
+                line.child(message().child(said.clone()))
             }
-            None if let Some(news) = &self.news => {
-                line.child(div().flex_1().min_w(px(0.0)).truncate().child(news.clone()))
-            }
-            None => line.child(div().flex_1().child(match self.xruns {
+            None if let Some(news) = &self.news => line.child(message().child(news.clone())),
+            None => line.child(message().child(match self.xruns {
                 0 => String::new(),
                 1 => "the sound was late once".into(),
                 times => format!("the sound was late {times} times"),
@@ -1789,7 +1828,9 @@ impl Studio {
         };
         // In a narrow window, what is said matters more than the keys.
         let says = self.trouble.is_some() || self.notes.said.is_some() || self.news.is_some();
-        let brief = says && window.viewport_size().width < px(1100.0);
+        let none = says && narrow(window);
+        let late = if self.xruns > 0 { LATE } else { 0.0 };
+        let few = inside(window).size.width < px(KEYS + late);
         let key = |key: &'static str, what: &'static str| {
             let key = div()
                 .font_family(theme::CODE)
@@ -1797,26 +1838,32 @@ impl Studio {
                 .child(key);
             div().flex().flex_none().gap(px(6.0)).child(key).child(what)
         };
-        line.child(key(
-            "ctrl-space",
-            if self.session.is_playing() {
-                "stop"
-            } else {
-                "play"
-            },
-        ))
-        .child(key("ctrl-enter", "send"))
-        .child(key("ctrl-s", "save"))
-        .map(|line| match self.notes.full {
-            _ if brief => line,
-            true => line
-                .child(key("ctrl/shift-scroll", "zoom"))
-                .child(key("esc", "back")),
-            false => line
-                .child(key("ctrl-r", "notes"))
-                .child(key("ctrl-shift-r", "full size"))
-                .child(key("ctrl-shift-h", "versions")),
-        })
+        let play = match self.session.is_playing() {
+            true => "stop",
+            false => "play",
+        };
+        let mut keys = vec![
+            ("ctrl-space", play),
+            ("ctrl-enter", "send"),
+            ("ctrl-s", "save"),
+        ];
+        match self.notes.full {
+            _ if none => keys.clear(),
+            _ if few => {}
+            true => keys.extend([("ctrl/shift-scroll", "zoom"), ("esc", "back")]),
+            false => keys.extend([
+                ("ctrl-r", "notes"),
+                ("ctrl-shift-r", "full size"),
+                ("ctrl-shift-h", "versions"),
+            ]),
+        }
+        let keys = keys.into_iter().map(|(name, what)| key(name, what));
+        let line = line.when(!none, |line| {
+            let hints = div().debug_selector(|| "keys".into()).flex_none();
+            line.child(hints.flex().gap(px(10.0)).children(keys))
+        });
+        let room = div().relative().h(px(STATUS)).flex_none();
+        room.child(line)
     }
 }
 
@@ -1833,6 +1880,10 @@ fn inside(window: &Window) -> Bounds<Pixels> {
         point(out.left, out.top),
         point(space.width - out.right, space.height - out.bottom),
     )
+}
+
+fn narrow(window: &Window) -> bool {
+    inside(window).size.width < px(NARROW)
 }
 
 fn view(bounds: Bounds<Pixels>) -> (f32, f32) {
@@ -1886,7 +1937,6 @@ impl Render for Studio {
             .when(open && full, |studio| {
                 studio.child(div().flex_none().h(px(TITLE + NOTES)))
             })
-            .child(self.status(window, cx))
             .when(full, |studio| {
                 let over = self.keyed(cx).occlude().absolute().top_0().left_0();
                 // What is under it no longer hears of the mouse.
@@ -1895,7 +1945,9 @@ impl Render for Studio {
                     cx.listener(|this, _, _, cx| this.release(cx)),
                 );
                 studio.child(over.w_full().child(self.notes(window, cx)))
-            });
+            })
+            // Over the roll, where it takes more than a line.
+            .child(self.status(window, cx));
         div()
             .size_full()
             .p(px(theme::EDGE))

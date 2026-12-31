@@ -630,7 +630,7 @@ impl Hands<'_> {
     /// What the top bar says of what is here, saved and heard.
     fn standing(&mut self) -> &'static str {
         self.studio
-            .read_with(self.cx, |this, _| this.standing().unwrap_or(""))
+            .read_with(self.cx, |this, _| this.standing(false).unwrap_or(""))
     }
 
     fn song(&mut self) -> PathBuf {
@@ -736,9 +736,8 @@ fn why_a_drag_stopped_stays_when_it_is_sent(cx: &mut TestAppContext) {
     ear.loads();
     let over = [(3, 48), (3, 50), (5, 48)];
     hands.stroke(&over, MouseButton::Left, Modifiers::alt());
-    let loads = ear.loads();
     let said = hands.says();
-    assert_eq!(loads.len(), 1);
+    assert!(ear.loads().is_empty(), "it is back where it began");
     assert!(said.starts_with("what comes after can't move"), "{said}");
     // Until something else is done.
     hands.show("bass");
@@ -874,17 +873,20 @@ fn what_came_back_waits_to_be_asked_for(cx: &mut TestAppContext) {
     hands.click(1, 0);
     hands.close();
 
-    // The file plays, and no gesture nor undo sends what came back.
+    // The file plays, and no undo sends what came back, alone.
     let mut hands = Hands::open(&song, cx);
     hands.press("ctrl-r");
     let mut ear = Ear::on(&mut hands);
     assert_eq!(ear.last.as_ref().unwrap().1, engine_steps(BEAT));
     assert_eq!(hands.standing(), SAVED);
     hands.show("hat");
-    hands.click(3, 0);
     hands.press("ctrl-z");
+    assert_eq!(ear.loads(), [engine_steps(BEAT)]);
+    hands.press("ctrl-shift-z");
     assert!(ear.loads().is_empty());
+    assert_eq!(hands.says(), CAME_BACK);
     hands.press("ctrl-enter");
+    assert_eq!(hands.says(), "");
     assert_eq!(ear.loads(), [clicked.as_str()]);
     // From here on they do.
     hands.click(3, 0);
@@ -913,6 +915,102 @@ fn what_came_back_waits_to_be_asked_for(cx: &mut TestAppContext) {
     ear.loads();
     hands.click(3, 0);
     assert_eq!(ear.loads().len(), 1);
+}
+
+/// What Gabriel did: a song opened again, steps painted, and nothing heard.
+#[gpui::test]
+fn a_gesture_on_what_came_back_is_heard(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    let song = hands.song();
+    hands.show("hat");
+    hands.click(1, 0);
+    hands.close();
+
+    let mut hands = Hands::open(&song, cx);
+    hands.press("ctrl-r");
+    let mut ear = Ear::on(&mut hands);
+    // The mouse on the grid, and nothing changed: it still waits.
+    hands.show("bass");
+    hands.click(3, 48);
+    assert!(ear.loads().is_empty());
+    assert_eq!(hands.says(), CAME_BACK);
+    hands.show("hat");
+    let plain = Modifiers::default();
+    hands.stroke(&[(3, 0), (5, 0)], MouseButton::Left, plain);
+    assert_eq!(ear.loads(), [engine_steps("X x x*3 x  x x . .")]);
+    ear.bar(&mut hands);
+    assert_eq!(hands.standing(), HERE);
+    assert_eq!(hands.says(), "", "it no longer waits");
+    // It has been heard: without the gesture it is heard too.
+    hands.press("ctrl-z");
+    assert_eq!(ear.loads(), [engine_steps("X x x*3 .  . o . .")]);
+    hands.close();
+
+    // With a mistake in what came back, that is what is told.
+    let mut hands = Hands::open(&song, cx);
+    hands.cursor(SOURCE.find(BEAT).unwrap());
+    hands.types("q");
+    hands.close();
+    let mut hands = Hands::open(&song, cx);
+    hands.press("ctrl-r");
+    let mut ear = Ear::on(&mut hands);
+    hands.show("bass");
+    hands.click(6, 48);
+    assert!(ear.loads().is_empty());
+    assert!(hands.says().contains("line 3, column 15"));
+}
+
+/// As wide as Gabriel's window, half of his screen, the least there can be, and
+/// a wide one.
+#[gpui::test]
+fn nothing_that_is_said_is_cut(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    let _ear = Ear::on(&mut hands);
+    hands.show("hat");
+    hands.click(1, 0);
+    let long =
+        "line 3, column 15, track \"hat\", bar 1: ".to_owned() + &"what is wrong ".repeat(16);
+    for (width, short) in [(930.0, true), (960.0, true), (720.0, true), (1280.0, false)] {
+        hands.cx.simulate_resize(size(px(width), px(800.0)));
+        let bounds = |hands: &mut Hands, what: &'static str| {
+            hands.cx.run_until_parked();
+            hands.cx.debug_bounds(what)
+        };
+        // With nothing said there are the keys, all of them inside.
+        let quiet = bounds(&mut hands, "status").unwrap();
+        assert_eq!(quiet.size.height, px(STATUS));
+        let keys = bounds(&mut hands, "keys").unwrap();
+        assert!(keys.left() >= px(0.0) && keys.right() <= px(width));
+        let state = bounds(&mut hands, "standing").unwrap();
+        assert!(state.right() <= bounds(&mut hands, "readout").unwrap().left());
+
+        for kind in 0..3 {
+            hands.studio.update(hands.cx, |this, cx| {
+                let text = this.text(cx);
+                match kind {
+                    0 => this.fail(long.clone(), None, cx),
+                    1 => this.notes.said = Some((long.clone().into(), text)),
+                    _ => this.news = Some(long.clone().into()),
+                }
+                cx.notify();
+            });
+            let status = bounds(&mut hands, "status").unwrap();
+            let message = bounds(&mut hands, "message").unwrap();
+            // More lines, up from the same place, and all of them in it.
+            assert!(status.size.height > px(STATUS), "{width} {kind}");
+            assert_eq!(status.bottom(), quiet.bottom());
+            assert!(message.top() >= status.top() && message.bottom() <= status.bottom());
+            assert!(message.right() <= px(width));
+            assert_eq!(bounds(&mut hands, "keys").is_none(), short);
+            hands.studio.update(hands.cx, |this, cx| {
+                (this.trouble, this.notes.said, this.news) = (None, None, None);
+                cx.notify();
+            });
+        }
+    }
+    let states = |this: &Studio, _: &gpui::App| (this.standing(true), this.standing(false));
+    let states = hands.studio.read_with(hands.cx, states);
+    assert_eq!(states, (Some("* \u{25b6} file"), Some(SAVED)));
 }
 
 /// A version is heard, and leaving it for what came back isn't.
