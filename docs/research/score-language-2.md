@@ -4,6 +4,10 @@
 chosen becomes an amendment to [decision
 0004](../decisions/0004-score-language.md).
 
+**Decided since**: proposal B, with `section` for `part`, and tuplets that don't
+swing. See [the amendment](../decisions/0004-score-language.md#amendment-2026-12-30-sections-voices-and-finer-time).
+What follows is as it was proposed, but for section 8, which came after.
+
 Three things a score can't say today:
 
 1. **Voices**: notes of one track that overlap freely, as on a piano.
@@ -446,3 +450,35 @@ by hand, and asking an agent for "another chorus" in it.
     `alt` already means something else in the piano roll, so Ableton's key is
     taken.
 12. **In that order: parts, voices, finer time?**
+
+## 8. Tried on a whole song
+
+Written after the decision, and before any code: a sketch of Gabriel's as a whole
+song, by hand. A sung melody, as `airsteel-transcribe` wrote it, over the drums
+and an 808 like those of `examples/tamborzao.airs`. Intro, verse, chorus, drop,
+chorus: 36 bars, 65 seconds. A script unrolled it into a score of today, and the
+engine rendered it; nobody has judged it by ear. The song isn't here: its licence
+isn't a free one, and everything in this repository is free.
+
+Then an agent that had not seen this research was given the song and the rules,
+nothing to run, and "write another chorus". It wrote one section, a melody for
+it and two variations of the drums, and changed one word in `song`. The script
+found every bar whole and every note in the key, and the first chorus as it was.
+
+**No decision had to change.** What was easy:
+
+- **The form of the song is one line**, and each section says what plays in it.
+  The drop is the chorus without a few `play`s.
+- **A bar that repeats is written once**: `(play "kick" kick)` in eight bars.
+- **"Another chorus" was safe.** One new form, and nothing else could break.
+
+What wasn't:
+
+| | What was done | What could help |
+|---|---|---|
+| **A phrase that ends in the next section.** The melody has nine bars: its last three steps fall after the eighth | They are at the start of the drop, by hand. After the last chorus they aren't heard. Put another section after the chorus, and the phrase is cut | A tail that belongs to the section. To be decided, if it is missed |
+| **A variation repeats what it keeps**: four of the agent's seven `play`s are the chorus's | Copied, as decided. The patterns have names, so changing `kick` changes both | "This section, but for". The research left it out |
+| **Louder in the last chorus** | Only by the `@` of each note | A gain for each section, left for later |
+| **`transpose` leaves the scale.** The 808 went up to `c2` at the end of the bar; moved to F or G, that is out of the key | An octave instead, which is right on any root | Moving by steps of the scale |
+| **Counting steps** in a long bar of `notes`, said the agent, was the main work | It counted by hand, twice | The error, once there is a program |
+| **One bar of a melody can't be used alone** when it was written in one `bars` | The agent typed it again | A name for each bar, when it matters |

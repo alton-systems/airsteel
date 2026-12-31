@@ -229,3 +229,69 @@ The piano roll writes notes, with the rests that the score already has.
   that `a1+c2:3` can say. A note over the middle of another waits for voices.
 - **A mono track refuses a chord**, and so does a line that a mono track uses
   too, or the score would no longer be read.
+
+## Amendment, 2026-12-30: sections, voices and finer time
+
+Decided over [`score-language-2.md`](../research/score-language-2.md), which
+looked at how others write each. What is chosen is its proposal B, with other
+names and one other answer. Nothing of it is built yet.
+
+```scheme
+(track "bass" (instrument "synth") (gain 0.3))
+
+(define chorus
+  (section "chorus" 8
+    (play "bass" (voices high low))))
+
+(song intro verse chorus drop chorus)
+```
+
+**Sections**
+
+- **The names are `section`, `play`, `song` and `voices`.** Not `part`, as the
+  research had it: in notation a part is the line of an instrument.
+  [Ardour's arranger](https://ardour.org/news/8.1.html) says sections too.
+- **`(section "name" bars (play "track" pattern) ...)`**, and `(song a b ...)`
+  puts them in order. As in trackers and
+  [Hydrogen](https://hydrogen-music.org/documentation/manual/manual_en_chunked/ch08.html),
+  using a section again is using the same one, and a variation is a copy.
+- **The length is written.** It is what finds the wrong bar: a pattern that
+  doesn't fit in it a whole number of times is an error.
+- **Cutting a pattern on purpose**, as three bars over eight, comes later and
+  with a word of its own. It is never done in silence.
+- **A track plays under the whole song or in sections, never both.** So a
+  section shows all that its tracks play in it, and a drop is a section without
+  a `play`.
+- **Two sections can't have one name.** One that no song uses is fine. A
+  `section` or a `play` that is made and lost is an error, as a track is.
+- **A section changes nothing else for now**: no gain, tempo or length of bar.
+- **At its end the song starts again**, in `play` and in the studio. A render
+  stops there.
+- **A score that changes while it plays keeps the place in the section**, and
+  not the number of the bar. Who edits the chorus they hear wants to stay in it.
+- **The engine doesn't know what a section is.** The front unrolls the song, and
+  a `load` may say which bar to go on from. `expand` prints sections as sections;
+  TOML and JSON never have them.
+
+**Voices**
+
+- **`(voices a b ...)`**: patterns of the same length, sounding together.
+- **The same note in two voices at once** is allowed in the text, and the studio
+  never writes it. In MuseScore users find such notes [too
+  loud](https://musescore.org/en/node/276016), or [cut to the shorter
+  one](https://musescore.org/node/12971).
+
+**Finer time**
+
+- **A length may be a fraction of steps**: `e5:4/3`.
+- **Tuplets don't swing.** The research proposed that they do. Swing moves the
+  grid of the steps, and is a triplet feel already: the notes of a tuplet stay
+  even, as [in
+  MuseScore](https://github.com/musescore/MuseScore/blob/HEAD/src/engraving/playback/renderers/noterenderer.cpp),
+  which leaves a chord in a tuplet alone, and as players do.
+- **Left open for when it is built**: with fractions alone nothing says "this is
+  a tuplet". `e5:4/3` may be a note of one, or a note moved a little with
+  `shift`.
+- **`shift` catches at halves, thirds and quarters of a step.**
+
+They are built in that order, each in its own pull request.
