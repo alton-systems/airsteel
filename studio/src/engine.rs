@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Sender, channel};
 
+use crate::take::{Input, Source};
 use airsteel_engine::protocol::VERSION;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use serde_json::{Value, json};
@@ -22,6 +23,28 @@ pub enum Said {
     },
     Error(String),
     Xrun(u64),
+    /// What there is to record from.
+    Inputs(Vec<Input>),
+    /// An input is ready, with what was measured of its latency.
+    Armed {
+        source: Source,
+        latency_ms: Option<f64>,
+    },
+    /// The loudest of what came in, and what a take looks like since the last
+    /// one: 100 in a second.
+    Level {
+        peak: f32,
+        take: Vec<f32>,
+    },
+    /// A take has started, in this file.
+    Recording(String),
+    /// And ended. With no file, it never started, or an error ended it.
+    Take {
+        file: Option<String>,
+        seconds: f64,
+        peak: f64,
+        slip_ms: f64,
+    },
     /// It ended. Nothing comes after this.
     Gone,
 }
@@ -103,6 +126,28 @@ impl Engine {
         self.request(json!({"v": VERSION, "type": "stop"}));
     }
 
+    pub fn inputs(&self) {
+        self.request(json!({"v": VERSION, "type": "inputs"}));
+    }
+
+    pub fn arm(&self, (input, channels): &Source) {
+        self.request(json!({
+            "v": VERSION, "type": "arm", "input": input, "channels": channels, "levels": true
+        }));
+    }
+
+    pub fn disarm(&self) {
+        self.request(json!({"v": VERSION, "type": "disarm"}));
+    }
+
+    /// Counts a bar in, and records from the start of `bar`, from 1.
+    pub fn record(&self, bar: u32, with_song: bool, song: &str) {
+        let count_in = if with_song { "score" } else { "click" };
+        self.request(json!({
+            "v": VERSION, "type": "record", "bar": bar, "count_in": count_in, "song": song
+        }));
+    }
+
     fn request(&self, request: Value) {
         // If it is gone, `Said::Gone` tells.
         let _ = self.requests.send(request);
@@ -120,6 +165,44 @@ fn understand(line: &str) -> Option<Said> {
         }),
         "error" => Some(Said::Error(message["message"].as_str()?.to_owned())),
         "xrun" => Some(Said::Xrun(number("count")?)),
+        "inputs" => {
+            let input = |input: &Value| {
+                Some(Input {
+                    id: input["id"].as_str()?.to_owned(),
+                    name: input["name"].as_str()?.to_owned(),
+                    channels: u16::try_from(input["channels"].as_u64()?).ok()?,
+                    default: input["default"] == true,
+                    latency_ms: input["latency_ms"].as_f64(),
+                    volume: input["volume"].as_u64(),
+                    muted: input["muted"] == true,
+                })
+            };
+            let inputs = message["inputs"].as_array()?.iter();
+            Some(Said::Inputs(inputs.filter_map(input).collect()))
+        }
+        "armed" => {
+            let channels = message["channels"].as_array()?.iter();
+            let channels = channels.map(|c| u16::try_from(c.as_u64()?).ok());
+            let input = message["input"].as_str()?.to_owned();
+            Some(Said::Armed {
+                source: (input, channels.collect::<Option<_>>()?),
+                latency_ms: message["latency_ms"].as_f64(),
+            })
+        }
+        "level" => {
+            let take = message["take"].as_array()?.iter();
+            Some(Said::Level {
+                peak: message["peak"].as_f64()? as f32,
+                take: take.map(|p| p.as_f64().unwrap_or(0.0) as f32).collect(),
+            })
+        }
+        "recording" => Some(Said::Recording(message["file"].as_str()?.to_owned())),
+        "take" => Some(Said::Take {
+            file: message["file"].as_str().map(str::to_owned),
+            seconds: message["seconds"].as_f64()?,
+            peak: message["peak"].as_f64()?,
+            slip_ms: message["slip_ms"].as_f64()?,
+        }),
         _ => None,
     }
 }
@@ -141,7 +224,7 @@ fn program() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use airsteel_engine::protocol::Reply;
+    use airsteel_engine::protocol::{InputReply, Reply};
 
     use super::*;
 
@@ -161,6 +244,69 @@ mod tests {
             Some(Said::Error(message))
         );
         assert_eq!(said(Reply::Xrun { count: 2 }), Some(Said::Xrun(2)));
+        let input = InputReply {
+            id: "mic".into(),
+            name: "A microphone".into(),
+            channels: 2,
+            default: true,
+            latency_ms: None,
+            volume: Some(130),
+            muted: Some(true),
+        };
+        let understood = Input {
+            id: "mic".into(),
+            name: "A microphone".into(),
+            channels: 2,
+            default: true,
+            latency_ms: None,
+            volume: Some(130),
+            muted: true,
+        };
+        let inputs = vec![input];
+        assert_eq!(
+            said(Reply::Inputs { inputs }),
+            Some(Said::Inputs(vec![understood]))
+        );
+        assert_eq!(
+            said(Reply::Armed {
+                input: "mic".into(),
+                channels: vec![1, 2],
+                latency_ms: Some(0.5)
+            }),
+            Some(Said::Armed {
+                source: ("mic".into(), vec![1, 2]),
+                latency_ms: Some(0.5)
+            })
+        );
+        let (peak, take) = (0.5, vec![0.25, 0.0]);
+        assert_eq!(
+            said(Reply::Level {
+                peak,
+                take: take.clone()
+            }),
+            Some(Said::Level { peak, take })
+        );
+        let file = "./gravacoes/a-1.wav".to_owned();
+        assert_eq!(
+            said(Reply::Recording { file: file.clone() }),
+            Some(Said::Recording(file.clone()))
+        );
+        for file in [Some(file), None] {
+            assert_eq!(
+                said(Reply::Take {
+                    file: file.clone(),
+                    seconds: 7.5,
+                    peak: 0.5,
+                    slip_ms: 0.5
+                }),
+                Some(Said::Take {
+                    file,
+                    seconds: 7.5,
+                    peak: 0.5,
+                    slip_ms: 0.5
+                })
+            );
+        }
         // What it doesn't use, and what it doesn't know.
         assert_eq!(said(Reply::Bar { bar: 1 }), None);
         for line in [

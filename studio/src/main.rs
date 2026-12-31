@@ -15,6 +15,7 @@ mod score;
 mod session;
 mod studio;
 mod syntax;
+mod take;
 mod theme;
 mod typing;
 mod versions;

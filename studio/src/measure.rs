@@ -13,7 +13,7 @@ use gpui::{
 };
 
 use crate::notes::LABELS;
-use crate::studio::{FullSize, PlayOrStop, ShowNotes, Studio};
+use crate::studio::{FullSize, PlayOrStop, ShowNotes, Studio, TakeOrStop};
 
 const EACH: Duration = Duration::from_secs(7);
 
@@ -123,7 +123,18 @@ async fn run(studio: &Entity<Studio>, cx: &mut AsyncWindowContext) -> Option<()>
         keys.len()
     );
     println!("CPU, playing, drawing only what changes: {cpu:.1}%");
-    cx.update(play).ok()?;
+    let take = |window: &mut Window, cx: &mut App| {
+        studio.update(cx, |this, cx| this.take_or_stop(&TakeOrStop, window, cx));
+    };
+    cx.update(take).ok()?;
+    // The input opens, and a bar counts in.
+    wait(cx, 6000).await;
+    let (cpu, started) = (cpu_seconds(), SystemTime::now());
+    wait(cx, 6000).await;
+    let cpu = (cpu_seconds() - cpu) / started.elapsed().ok()?.as_secs_f64() * 100.0;
+    measure("recording", studio, refresh, cx, async |_| ()).await?;
+    println!("CPU, recording, drawing only what changes: {cpu:.1}%");
+    cx.update(take).ok()?;
     wait(cx, 200).await;
     Some(())
 }

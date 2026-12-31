@@ -29,6 +29,7 @@ and `test` in here too.
 | Key | What it does |
 |---|---|
 | `ctrl-space` | plays, and stops |
+| `ctrl-shift-space` | records a take, and stops it |
 | `ctrl-enter` | sends what is in the editor to the engine; it is heard from the next bar |
 | `ctrl-s` | saves, keeps a version, and sends it too |
 | `ctrl-r` | opens and closes the notes |
@@ -40,7 +41,7 @@ and `test` in here too.
 | `alt-m` | mutes that track, or lets it back in |
 | `alt-0` | clears every solo and mute |
 | `alt`-scroll | over a track, its volume |
-| `esc` | from full size, back to the code |
+| `esc` | stops a take; then closes its panel; from full size, back to the code |
 | `ctrl`-scroll, `shift`-scroll | at full size, zooms sideways, and up and down |
 | `delete` | after a click in the notes, what is lit becomes a rest |
 
@@ -112,6 +113,48 @@ and `test` in here too.
   with no `gain` gets one, from 0.5, which is what it had. Tracks whose gain is
   the same number, by a name or a function, change together, and the line at the
   bottom names them. One that the score computes is left alone, and it says so.
+
+## Recording a take
+
+![A take being recorded](screenshots/take.png)
+
+`ctrl-shift-space`, or the button with the red dot, counts one bar in and
+records. `esc`, or the same key, stops, and the take is a track of the score.
+
+- **It starts on a bar**: the one after the bar that plays, or the first if
+  nothing does. What plays stops, and the click counts in; or the song itself,
+  the bar before, with a click on `count-in`.
+- **It goes into the track of the cursor, if that is a sample track** written in
+  the text: its `file` and its `steps` become the take's. Anywhere else it is a
+  new track at the end, `take-1` for `teste-1.wav`:
+
+  ```scheme
+  (track "take-1"
+    (instrument "sample")
+    (file "gravacoes/teste-1.wav")
+    (steps (bars (times 2 ". . . .") "x . . ." ". . . .")))
+  ```
+
+  Its pattern is as long as the song, or as the loop, as many times as the take
+  needs. Its gain is the one of a track that doesn't say: 0.5.
+- **The music stops with the take.** The new text is sent as any gesture's, and
+  `ctrl-space` plays it. One undo takes the track out. **The file is never
+  touched**: it stays in `gravacoes/`.
+- **Stopped while it counts in, it writes nothing.** Stopped in the middle of a
+  bar, it keeps what there was.
+- **The panel** is in the place of the notes: the input, how loud it is, with the
+  loudest of the last two seconds, and the take on the grid of its bars. What was
+  cut at the top is red. It stays open, with the input, until `esc`.
+- **The input is the system's own** until one is chosen, with a click on its
+  name: a channel, or two as stereo. That is kept for this song, in `.airsteel/`,
+  and so is what counts in.
+- **What may go wrong is said at the bottom**: an input that is muted in the
+  system, before it is recorded; one whose volume there is over 100%; one whose
+  latency was never measured, once, with the command that measures it; a take
+  that is silent, too loud, or that lost some sound.
+- **With a mistake in the text there is nothing to record over**, and it says
+  where. One made while it records leaves the take in its folder, and says so.
+- A take over 64 MiB is in its folder and in no track: some 7 minutes in mono.
 
 ## Undo and versions
 
@@ -199,16 +242,18 @@ src/notes.rs     # where each note goes, and which one is under the pointer
 src/syntax.rs    # the colours of the code
 src/typing.rs    # which keys are one action
 src/listen.rs    # solo and mute
+src/take.rs      # a take: its input, its bar, how it is written
 src/engine.rs    # airsteel-engine serve, on threads of its own
 src/studio.rs    # the window; its tests, in src/studio/, have one in memory only
 src/studio/mix.rs # solo, mute and volume in the window
+src/studio/record.rs # and takes
 src/versions.rs  # the list of versions
 src/panel.rs     # draws the roll and the grid
 src/theme.rs     # colours and fonts
 src/measure.rs   # only with the feature `measure`
 ```
 
-The first eight know nothing of a window, and have the tests.
+The first nine know nothing of a window, and have the tests.
 
 ## How it looks
 
@@ -295,11 +340,17 @@ Measured as in 0005, on the same laptop (1920x1080 at 144 Hz, i3, X11), with
   them: 1.6 to 1.9 and 1.6 to 2.0 ms of work a frame, at most 0.1% late in both,
   and CPU while playing 4.8 and 4.7%. The second round is left out: the screen
   went off.
+- **Recording, with the meter and the wave**: 6.9 / 7.5 to 7.7 / 7.8 to 8.1 ms
+  between frames, at most 0.2% late, and 2.0 to 2.1 ms of work a frame, over three
+  runs. CPU was 14.7 to 14.8% of a core, against 4.8 to 5.3% while playing: it
+  draws each time the engine tells the level, 30 times a second. The score was
+  silent, so its wave was a flat line, with as many columns as any other. Memory
+  while playing was 155 to 157 MB.
 
 ```sh
 cargo build --profile dist --features measure
 ./measure.sh
 ```
 
-It opens a window over the desktop three times, for some 50 seconds each, in silence. It works
+It opens a window over the desktop three times, for some 75 seconds each, in silence. It works
 itself from inside, and never takes the keyboard.

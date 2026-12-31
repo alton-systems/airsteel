@@ -160,6 +160,13 @@ impl Read {
         tracks.next().filter(|_| tracks.next().is_none())
     }
 
+    /// Its `(track ...)` is only its own, and says what it plays.
+    pub fn is_its_own(&self, track: usize) -> bool {
+        let written = self.written(track).cloned();
+        let one = written.is_some_and(|at| self.made_at(&at).is_some());
+        one && self.song.tracks.get(track).is_some_and(|t| !t.in_sections)
+    }
+
     /// What the tracks that are in this score, and in a later one at the same
     /// place, are called now, if that is something else.
     pub fn renamed(&self, later: &Self) -> Vec<(Key, Key)> {

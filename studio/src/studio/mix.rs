@@ -15,6 +15,7 @@ use gpui_component::input::InputHitArea;
 
 use super::{AlsoSolo, HearAll, Mute, Solo, Studio};
 use crate::score::{Gain, Key, Read};
+use crate::take::Choice;
 use crate::theme::{self, colour, faint};
 
 /// Beside the code, for the buttons of each track.
@@ -119,9 +120,30 @@ impl Studio {
         cx.notify();
     }
 
+    /// How one listens and records, beside the song.
+    fn to_keep(&self) -> Option<String> {
+        let listen = self.session.listen.to_json();
+        let Some(record) = self.record.choice.to_json() else {
+            return listen;
+        };
+        let listen = listen.and_then(|kept| serde_json::from_str(&kept).ok());
+        let mut kept = listen.unwrap_or_else(|| serde_json::json!({"v": 1}));
+        kept["record"] = record;
+        Some(kept.to_string())
+    }
+
+    pub(super) fn kept_choice(&self) -> Choice {
+        let kept: serde_json::Value = self
+            .kept
+            .as_deref()
+            .and_then(|kept| serde_json::from_str(kept).ok())
+            .unwrap_or_default();
+        Choice::from_json(&kept["record"])
+    }
+
     /// Keeps it for the next time, if it changed, and blinks while it matters.
     pub(super) fn keep_listening(&mut self, cx: &mut Context<Self>) {
-        let now = self.session.listen.to_json();
+        let now = self.to_keep();
         if now != self.kept {
             self.history.keep_aside(now.clone());
             self.kept = now;

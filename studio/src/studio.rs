@@ -64,7 +64,8 @@ actions!(
         Solo,
         AlsoSolo,
         Mute,
-        HearAll
+        HearAll,
+        TakeOrStop
     ]
 );
 
@@ -77,6 +78,7 @@ pub fn keys() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-s", Save, None),
         KeyBinding::new("ctrl-enter", Send, None),
         KeyBinding::new("ctrl-space", PlayOrStop, None),
+        KeyBinding::new("ctrl-shift-space", TakeOrStop, None),
         KeyBinding::new("ctrl-r", ShowNotes, None),
         KeyBinding::new("ctrl-shift-h", ShowVersions, None),
         KeyBinding::new("ctrl-shift-r", FullSize, None),
@@ -138,6 +140,7 @@ pub struct Studio {
     /// Less than a notch of the wheel, so far.
     turned: f32,
     pub notes: Notes,
+    record: Recording,
 }
 
 /// Whether the history is being kept.
@@ -296,9 +299,13 @@ impl Studio {
         });
         editor.update(cx, |editor, cx| editor.focus(window, cx));
         let studio = cx.weak_entity();
-        cx.intercept_keystrokes(move |event, _, cx| {
-            let repeats = studio.update(cx, |this, _| this.repeats(&event.keystroke));
-            if repeats.unwrap_or(false) {
+        cx.intercept_keystrokes(move |event, window, cx| {
+            let ours = studio.update(cx, |this, cx| {
+                let stroke = &event.keystroke;
+                let esc = stroke.key == "escape" && stroke.modifiers == Modifiers::default();
+                this.repeats(stroke) || esc && this.leave_take(window, cx)
+            });
+            if ours.unwrap_or(false) {
                 cx.stop_propagation();
             }
         })
@@ -364,7 +371,9 @@ impl Studio {
                 drag: None,
                 paint: None,
             },
+            record: Recording::default(),
         };
+        this.record.choice = this.kept_choice();
         this.colour_text(&shown, cx);
         this.set_title(window);
         this.read(text.clone(), true, cx);
@@ -564,6 +573,15 @@ impl Studio {
     }
 
     fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.record.is_on() {
+            self.stop_take(cx);
+            self.fail(
+                "a take was being recorded: it is stopped. Close again",
+                None,
+                cx,
+            );
+            return false;
+        }
         if !self.unsaved || self.warned {
             return true;
         }
@@ -821,6 +839,9 @@ impl Studio {
     // ---- the engine ----
 
     pub fn play_or_stop(&mut self, _: &PlayOrStop, window: &mut Window, cx: &mut Context<Self>) {
+        if self.record.is_on() {
+            return self.stop_take(cx);
+        }
         if self.session.is_playing() {
             if let Some(engine) = &self.engine {
                 engine.stop();
@@ -850,7 +871,10 @@ impl Studio {
         self.xruns = 0;
         cx.spawn_in(window, async move |this, cx| {
             while let Some(said) = said.next().await {
-                if this.update(cx, |this, cx| this.hear(said, cx)).is_err() {
+                if this
+                    .update_in(cx, |this, window, cx| this.hear(said, window, cx))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -868,7 +892,7 @@ impl Studio {
         }
     }
 
-    fn hear(&mut self, said: Said, cx: &mut Context<Self>) {
+    fn hear(&mut self, said: Said, window: &mut Window, cx: &mut Context<Self>) {
         match said {
             Said::Step { id, bar, step } => {
                 self.session.step(id, bar, step);
@@ -880,16 +904,19 @@ impl Studio {
                 if self.session.position().is_none() {
                     self.session.stop();
                 }
+                self.take_failed();
                 self.fail(format!("the engine: {message}"), None, cx);
             }
             Said::Gone => {
                 self.engine = None;
+                self.take_lost(cx);
                 if self.session.is_playing() && self.trouble.is_none() {
                     self.fail("the engine ended", None, cx);
                 }
                 self.session.gone();
                 self.light(cx);
             }
+            said => self.hear_of_take(said, window, cx),
         }
         cx.notify();
     }
@@ -914,6 +941,14 @@ impl Studio {
     // ---- the notes ----
 
     pub fn show_notes(&mut self, _: &ShowNotes, window: &mut Window, cx: &mut Context<Self>) {
+        if self.record.open {
+            // They come back where the take is, unless one is being made.
+            if !self.record.is_busy() {
+                self.close_panel(cx);
+                self.show(true, false, window, cx);
+            }
+            return;
+        }
         let open = !self.notes.open && !self.notes.full;
         self.show(open, false, window, cx);
     }
@@ -1541,6 +1576,10 @@ impl Studio {
         // Then there is no title bar but this one.
         let alone = matches!(window.window_decorations(), Decorations::Client { .. });
         let playing = self.session.is_playing();
+        let lit = match self.record.is_on() {
+            true => theme::RECORD,
+            false => theme::AIR_300,
+        };
         let readout = match self.session.position() {
             Some((bar, step)) => format!("BAR {bar:03}  STEP {step:02}"),
             None => "BAR ---  STEP --".into(),
@@ -1593,6 +1632,7 @@ impl Studio {
             }))
             .child(div().flex_1())
             .children(self.listening(cx))
+            .children(self.rec())
             .children(tempo.map(|tempo| {
                 let label = div().flex_none().font_family(theme::CODE);
                 let label = label.text_size(px(12.0));
@@ -1610,13 +1650,10 @@ impl Studio {
                     .bg(colour(theme::CARBON_900))
                     .border_1()
                     .border_color(colour(theme::LINE))
-                    .text_color(colour(if playing {
-                        theme::AIR_300
-                    } else {
-                        theme::STEEL_700
-                    }))
+                    .text_color(colour(if playing { lit } else { theme::STEEL_700 }))
                     .child(readout),
             )
+            .child(self.record_button(cx))
             .child(self.play_button(playing, cx))
             .when(alone, |header| {
                 header
@@ -1680,14 +1717,17 @@ impl Studio {
 
     /// One touches it: so it is of bright steel.
     fn play_button(&self, playing: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        // It ends a take too, and is red while there is one.
+        let (red, playing) = (self.record.is_on(), playing || self.record.is_on());
+        let lit = if red { theme::RECORD } else { theme::AIR_300 };
+        let ring = match red {
+            true => (theme::RECORD, theme::RECORD),
+            false => (theme::STEEL_50, theme::STEEL_700),
+        };
         let sign = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
-                let ink = colour(if playing {
-                    theme::AIR_300
-                } else {
-                    theme::STEEL_100
-                });
+                let ink = colour(if playing { lit } else { theme::STEEL_100 });
                 let centre = bounds.center();
                 if playing {
                     let corner = centre - point(px(4.0), px(4.0));
@@ -1712,10 +1752,10 @@ impl Studio {
             .rounded_full()
             .bg(linear_gradient(
                 180.0,
-                linear_color_stop(colour(theme::STEEL_50), 0.0),
-                linear_color_stop(colour(theme::STEEL_700), 1.0),
+                linear_color_stop(colour(ring.0), 0.0),
+                linear_color_stop(colour(ring.1), 1.0),
             ))
-            .when(playing, |ring| ring.shadow(theme::glow()))
+            .when(playing && !red, |ring| ring.shadow(theme::glow()))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(|this, _, window, cx| this.play_or_stop(&PlayOrStop, window, cx)))
@@ -1986,6 +2026,7 @@ impl Studio {
                         .child(why.clone()),
                 )
             }
+            None if let Some(says) = self.take_says() => line.child(message().child(says)),
             None if let Some((said, _)) = &self.notes.said => {
                 line.child(message().child(said.clone()))
             }
@@ -1998,6 +2039,7 @@ impl Studio {
         };
         // In a narrow window, what is said matters more than the keys.
         let says = self.trouble.is_some() || self.notes.said.is_some() || self.news.is_some();
+        let says = says || self.record.is_busy();
         let none = says && narrow(window);
         let late = if self.xruns > 0 { LATE } else { 0.0 };
         let few = inside(window).size.width < px(KEYS + late);
@@ -2018,6 +2060,7 @@ impl Studio {
             ("ctrl-s", "save"),
         ];
         match self.notes.full {
+            _ if self.record.is_busy() => keys = vec![("esc", "stop")],
             _ if none => keys.clear(),
             _ if few => {}
             true => keys.extend([("ctrl/shift-scroll", "zoom"), ("esc", "back")]),
@@ -2063,6 +2106,7 @@ fn view(bounds: Bounds<Pixels>) -> (f32, f32) {
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Notes { open, full, .. } = self.notes;
+        let takes = self.record.open && !full;
         if (open || full) && std::mem::take(&mut self.notes.follow) {
             self.reveal(view(self.notes_bounds(window)));
         }
@@ -2087,6 +2131,7 @@ impl Render for Studio {
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::send))
             .on_action(cx.listener(Self::play_or_stop))
+            .on_action(cx.listener(Self::take_or_stop))
             .on_action(cx.listener(Self::show_notes))
             .on_action(cx.listener(Self::full_size))
             .on_action(cx.listener(Self::show_versions))
@@ -2104,7 +2149,10 @@ impl Render for Studio {
             )
             .child(self.header(window, cx))
             .child(self.code(cx))
-            .when(open && !full, |studio| {
+            .when(takes, |studio| {
+                studio.child(self.take_panel(Self::take_height(window), cx))
+            })
+            .when(open && !full && !takes, |studio| {
                 studio.child(self.keyed(cx).child(self.notes(window, cx)))
             })
             // The code goes on under the roll, for its undo, and takes no less
@@ -2140,8 +2188,10 @@ impl Render for Studio {
 }
 
 mod mix;
+mod record;
 
 use mix::Volume;
+use record::Recording;
 
 #[cfg(test)]
 mod tests;

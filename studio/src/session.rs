@@ -170,6 +170,13 @@ impl Session {
         self.playing
     }
 
+    /// A take counts in: what played has stopped, and the steps to come are of
+    /// the bar that it starts on.
+    pub fn record(&mut self) {
+        self.stop();
+        self.play();
+    }
+
     pub fn stop(&mut self) {
         self.playing = false;
         self.step = None;

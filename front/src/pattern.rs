@@ -215,7 +215,7 @@ impl Pattern {
     }
 
     /// A bar of rest, which is written nowhere.
-    pub(crate) fn rest(kind: Kind, steps: u32) -> Self {
+    pub fn rest(kind: Kind, steps: u32) -> Self {
         let (words, rest) = match kind {
             Kind::Steps => (steps, ".".to_owned()),
             Kind::Notes => (1, with_length(".", steps)),
