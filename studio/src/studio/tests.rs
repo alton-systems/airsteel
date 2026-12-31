@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The gestures, as the window gets them, and their undo. The window is
-//! GPUI's own for tests: it is only in memory, and no desktop hears of it.
+//! The gestures and the typing, as the window gets them, and their undo; and
+//! what is there when a song is opened again. The window is GPUI's own for
+//! tests: it is only in memory, and no desktop hears of it.
 
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use airsteel_history::Who;
 use gpui::{Modifiers, Point, TestAppContext, VisualTestContext};
 use gpui_component::Root;
 
@@ -26,8 +31,28 @@ struct Hands<'a> {
     cx: &'a mut VisualTestContext,
 }
 
+/// An empty folder, of the test that asks.
+fn folder() -> PathBuf {
+    let test = std::thread::current().name().unwrap().replace("::", "-");
+    let target = std::env::current_exe().unwrap();
+    let folder = target.ancestors().nth(3).unwrap().join("tmp").join(test);
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
 impl<'a> Hands<'a> {
+    /// On a new song, with the notes open.
     fn on(cx: &'a mut TestAppContext) -> Self {
+        let song = folder().join("a.airs");
+        std::fs::write(&song, SOURCE).unwrap();
+        let mut hands = Self::open(&song, cx);
+        hands.press("ctrl-r");
+        hands
+    }
+
+    fn open(song: &Path, cx: &'a mut TestAppContext) -> Self {
+        let text = std::fs::read_to_string(song).unwrap();
         cx.update(|cx| {
             gpui_component::init(cx);
             theme::set(cx);
@@ -35,15 +60,49 @@ impl<'a> Hands<'a> {
         });
         let mut made = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let studio = cx.new(|cx| Studio::new("a.airs".into(), SOURCE.into(), window, cx));
+            let studio = cx.new(|cx| Studio::new(song.to_owned(), text, window, cx));
             made = Some(studio.clone());
             Root::new(studio, window, cx)
         });
         let studio = made.unwrap();
         cx.run_until_parked();
-        let mut hands = Self { studio, cx };
-        hands.press("ctrl-r");
-        hands
+        Self { studio, cx }
+    }
+
+    /// Without asking about what isn't saved.
+    fn close(self) {
+        let gone = self.studio.downgrade();
+        // What nobody holds is let go of when the window's update ends.
+        drop(self.studio);
+        self.cx.update(|window, _| window.remove_window());
+        self.cx.run_until_parked();
+        gone.assert_released();
+    }
+
+    /// Letter by letter.
+    fn types(&mut self, text: &str) {
+        self.cx.simulate_input(text);
+        self.cx.run_until_parked();
+    }
+
+    fn wait(&mut self, seconds: f32) {
+        self.cx
+            .executor()
+            .advance_clock(Duration::from_secs_f32(seconds));
+        self.cx.run_until_parked();
+    }
+
+    fn unsaved(&mut self) -> bool {
+        self.studio.read_with(self.cx, |this, _| this.unsaved)
+    }
+
+    /// What the list of versions shows: who, and whether it is of this session.
+    fn listed(&mut self) -> Vec<(Who, bool)> {
+        self.studio.read_with(self.cx, |this, _| {
+            let list = this.versions.list();
+            let of_last = |session: &str| session == list[0].session;
+            list.iter().map(|v| (v.who, of_last(&v.session))).collect()
+        })
     }
 
     /// The notes of a track, by the cursor in the code.
@@ -101,7 +160,8 @@ impl<'a> Hands<'a> {
         self.studio.read_with(self.cx, |this, _| {
             let trouble = this.trouble.as_ref().map(|(why, _)| why.to_string());
             let said = this.notes.said.as_ref().map(|(said, _)| said.to_string());
-            trouble.or(said).unwrap_or_default()
+            let news = this.news.as_ref().map(|news| news.to_string());
+            trouble.or(said).or(news).unwrap_or_default()
         })
     }
 
@@ -289,4 +349,280 @@ fn any_gestures_can_all_be_undone(cx: &mut TestAppContext) {
     }
     // Many fall where there is nothing to do.
     assert!(changes > 50, "{changes}");
+}
+
+#[gpui::test]
+fn typing_in_one_go_is_one_undo(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    hands.show("hat");
+    let start = hands.text();
+    hands.types("abc");
+    let abc = hands.text();
+    // A pause, a new line, another place, the other way: each is another.
+    hands.wait(3.0);
+    hands.types("de");
+    let de = hands.text();
+    hands.press("enter");
+    let enter = hands.text();
+    hands.types("fg");
+    let fg = hands.text();
+    hands.press("left right");
+    hands.types("h");
+    let h = hands.text();
+    hands.press("backspace backspace");
+    assert_ne!(hands.text(), h);
+    for before in [&h, &fg, &enter, &de, &abc, &start] {
+        hands.press("ctrl-z");
+        assert_eq!(&hands.text(), before);
+    }
+    hands.press("ctrl-z");
+    assert_eq!(hands.text(), start);
+    for after in [&abc, &de, &enter, &fg, &h] {
+        hands.press("ctrl-y");
+        assert_eq!(&hands.text(), after);
+    }
+}
+
+#[gpui::test]
+fn typing_after_a_gesture_is_not_part_of_it(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    hands.show("hat");
+    hands.click(1, 0);
+    let clicked = hands.text();
+    hands.show("hat");
+    hands.types("x");
+    hands.press("ctrl-z");
+    assert_eq!(hands.text(), clicked);
+    hands.press("ctrl-z");
+    assert_eq!(hands.text(), SOURCE);
+}
+
+/// The field of the search has an undo of its own.
+#[gpui::test]
+fn undo_in_the_search_leaves_the_code_alone(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    hands.show("hat");
+    hands.types("abc");
+    let typed = hands.text();
+    hands.press("ctrl-f");
+    hands.types("kick");
+    assert_eq!(hands.text(), typed);
+    hands.press("ctrl-z");
+    assert_eq!(hands.text(), typed);
+}
+
+#[gpui::test]
+fn a_song_opened_again_has_its_undo(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    let song = hands
+        .studio
+        .read_with(hands.cx, |this, _| this.path.clone());
+    hands.show("hat");
+    hands.click(1, 0);
+    let clicked = hands.text();
+    hands.press("ctrl-s");
+    hands.show("hat");
+    hands.types("abc");
+    let typed = hands.text();
+    assert!(hands.unsaved());
+    hands.close();
+
+    let mut hands = Hands::open(&song, cx);
+    assert_eq!(hands.text(), typed);
+    assert!(hands.unsaved());
+    assert_eq!(hands.says(), "not saved the last time: ctrl-s saves it");
+    hands.press("ctrl-z");
+    assert_eq!(hands.text(), clicked);
+    assert!(!hands.unsaved());
+    hands.press("ctrl-z");
+    assert_eq!(hands.text(), SOURCE);
+    hands.press("ctrl-shift-z ctrl-s");
+    assert_eq!(hands.says(), "");
+    hands.close();
+
+    // Something else writes it while it is closed.
+    let theirs = SOURCE.replace("(tempo 120)", "(tempo 90)");
+    std::fs::write(&song, &theirs).unwrap();
+    let mut hands = Hands::open(&song, cx);
+    assert_eq!(hands.text(), theirs);
+    assert!(!hands.unsaved());
+    assert!(hands.says().contains("changed outside"));
+    hands.press("ctrl-z");
+    assert_eq!(hands.text(), clicked);
+}
+
+/// What was read from the file still knows its words, in the text that wasn't
+/// saved.
+#[gpui::test]
+fn what_plays_is_the_file_and_not_what_came_back(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    let song = hands
+        .studio
+        .read_with(hands.cx, |this, _| this.path.clone());
+    hands.studio.update_in(hands.cx, |this, _, cx| {
+        this.editor
+            .update(cx, |editor, cx| editor.set_selected_range(0..0, cx));
+    });
+    hands.types("; ab");
+    hands.press("enter");
+    hands.close();
+    let mut hands = Hands::open(&song, cx);
+    let text = hands.text();
+    assert!(text.starts_with("; ab\n"));
+    hands.studio.update(hands.cx, |this, _| {
+        for read in [
+            this.session.now().cloned(),
+            this.session.give().map(|g| g.1.clone()),
+        ] {
+            let read = read.unwrap();
+            let word = &read.pattern(1).unwrap().words[0];
+            assert_eq!(&text[read.place(word).unwrap()], "a2:2@120");
+        }
+    });
+}
+
+#[gpui::test]
+fn every_save_is_a_version_to_go_back_to(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    let song = hands
+        .studio
+        .read_with(hands.cx, |this, _| this.path.clone());
+    hands.show("hat");
+    hands.press("ctrl-shift-h");
+    assert!(hands.listed().is_empty());
+    hands.click(1, 0);
+    let first = hands.text();
+    hands.press("ctrl-s");
+    hands.click(3, 0);
+    let second = hands.text();
+    hands.press("ctrl-s");
+    // What the file had before there was a history is one too.
+    let [you, outside] = [(Who::Person, true), (Who::Outside, true)];
+    assert_eq!(hands.listed(), [you, you, outside]);
+
+    // The second row is the first save.
+    let row = hands.cx.debug_bounds("version 1").unwrap().center();
+    hands.cx.simulate_click(row, Modifiers::default());
+    hands.cx.run_until_parked();
+    assert_eq!(hands.text(), first);
+    assert!(hands.unsaved());
+    assert!(hands.says().contains("undo to leave it"));
+    assert_eq!(std::fs::read_to_string(&song).unwrap(), second);
+    hands.press("ctrl-z");
+    assert_eq!(hands.text(), second);
+    hands.press("ctrl-shift-z ctrl-s");
+    assert_eq!(hands.text(), first);
+    assert_eq!(hands.listed().len(), 4);
+    hands.press("ctrl-shift-h");
+    assert!(hands.cx.debug_bounds("version 1").is_none());
+}
+
+#[gpui::test]
+fn what_was_written_over_is_a_version_and_an_undo_away(cx: &mut TestAppContext) {
+    let mut hands = Hands::on(cx);
+    let song = hands
+        .studio
+        .read_with(hands.cx, |this, _| this.path.clone());
+    hands.show("hat");
+    hands.types("; mine");
+    let mine = hands.text();
+    std::fs::write(&song, "(tempo 90)\n").unwrap();
+    hands.press("ctrl-s");
+    assert!(hands.says().contains("the file has changed on disk"));
+    assert_eq!(std::fs::read_to_string(&song).unwrap(), "(tempo 90)\n");
+    hands.press("ctrl-s ctrl-shift-h");
+    assert_eq!(std::fs::read_to_string(&song).unwrap(), mine);
+    assert_eq!(
+        hands.listed()[..2],
+        [(Who::Person, true), (Who::Outside, true)]
+    );
+    hands.press("ctrl-z");
+    assert_eq!(hands.text(), "(tempo 90)\n");
+    hands.press("ctrl-z");
+    assert_eq!(hands.text(), mine);
+}
+
+#[gpui::test]
+fn with_no_history_it_says_so_once_and_goes_on(cx: &mut TestAppContext) {
+    let song = folder().join("a.airs");
+    std::fs::write(&song, SOURCE).unwrap();
+    std::fs::write(song.with_file_name(".airsteel"), "in the way").unwrap();
+    let mut hands = Hands::open(&song, cx);
+    hands.press("ctrl-r");
+    hands.show("hat");
+    hands.click(1, 0);
+    let typed = hands.text();
+    // The disk has its own clock.
+    std::thread::sleep(Duration::from_millis(300));
+    hands.wait(1.5);
+    let said = hands.says();
+    assert!(
+        said.starts_with("undo and versions are not being kept"),
+        "{said}"
+    );
+    hands.press("ctrl-z");
+    assert_eq!(hands.text(), SOURCE);
+    hands.press("ctrl-y ctrl-s");
+    assert_eq!(std::fs::read_to_string(&song).unwrap(), typed);
+    // Not again.
+    hands.types("b");
+    std::thread::sleep(Duration::from_millis(300));
+    hands.wait(1.5);
+    assert_eq!(hands.says(), "");
+    let ready = |this: &mut Studio, _: &mut Context<Studio>| this.session.play();
+    assert!(hands.studio.update(hands.cx, ready));
+}
+
+const KILLED: &str = "AIRSTEEL_STUDIO_KILLED_SONG";
+
+/// Not a test, but what the next one kills: it saves, types, and stays.
+#[gpui::test]
+fn to_be_killed(cx: &mut TestAppContext) {
+    let Some(song) = std::env::var_os(KILLED).map(PathBuf::from) else {
+        return;
+    };
+    let mut hands = Hands::open(&song, cx);
+    hands.press("ctrl-r");
+    hands.show("hat");
+    hands.click(1, 0);
+    hands.press("ctrl-s");
+    hands.show("hat");
+    hands.types("lost?");
+    std::fs::write(song.with_extension("typed"), "").unwrap();
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+#[gpui::test]
+fn killed_and_opened_again(cx: &mut TestAppContext) {
+    let song = folder().join("a.airs");
+    std::fs::write(&song, SOURCE).unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["studio::tests::to_be_killed", "--exact"])
+        .env(KILLED, &song)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let typed = song.with_extension("typed");
+    let start = std::time::Instant::now();
+    while !typed.exists() && start.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // All that it may lose is its last second.
+    std::thread::sleep(Duration::from_secs(1));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(typed.exists());
+
+    let saved = std::fs::read_to_string(&song).unwrap();
+    assert_ne!(saved, SOURCE);
+    let mut hands = Hands::open(&song, cx);
+    assert!(hands.text().contains("lost?"));
+    assert!(hands.unsaved());
+    assert_eq!(hands.says(), "not saved the last time: ctrl-s saves it");
+    hands.press("ctrl-z");
+    assert_eq!(hands.text(), saved);
+    hands.press("ctrl-z");
+    assert_eq!(hands.text(), SOURCE);
+    hands.press("ctrl-shift-h");
+    assert_eq!(hands.listed(), [(Who::Person, true), (Who::Outside, true)]);
 }

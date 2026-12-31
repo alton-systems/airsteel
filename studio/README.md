@@ -30,6 +30,8 @@ and `test` in here too.
 | `ctrl-s` | saves; what plays changes at the next bar |
 | `ctrl-r` | opens and closes the notes |
 | `ctrl-shift-r` | the notes over the whole window, and back |
+| `ctrl-shift-h` | opens and closes the list of versions |
+| `ctrl-z`, `ctrl-shift-z` | undo and redo, in the code and in the notes |
 | `esc` | from full size, back to the code |
 | `ctrl`-scroll, `shift`-scroll | at full size, zooms sideways, and up and down |
 | `delete` | after a click in the notes, what is lit becomes a rest |
@@ -42,8 +44,27 @@ and `test` in here too.
   word. A click on a note takes the cursor to its word.
 - **The mouse writes the score.** Each gesture on the roll changes only the words
   that it must, and one undo takes it back. It is heard once it is saved.
-- **A file that changed on disk** isn't written over, nor unsaved changes lost,
-  without asking twice.
+- **A file that changed on disk** isn't written over without asking twice. What
+  it had is then a version, and an undo away.
+
+## Undo and versions
+
+![The list of versions, and what wasn't saved, back after a crash](screenshots/versions.png)
+
+- **One undo takes back one action**: a gesture, however far it was dragged, or
+  what was typed in one go. A pause of two seconds, a new line, moving the
+  cursor, or erasing after writing starts another.
+- **Undo is there the next day.** It is written as it happens, so what wasn't
+  saved comes back too, after closing or a crash. It is marked as unsaved, the
+  line at the bottom says so, and what plays is still the file.
+- **Every save is a version.** The list has the newest first, with when it was,
+  who made it, `you` or `outside`, and a line between a session and the one
+  before. A click goes back to one: it is an action like any other, so undo
+  leaves it, and it is heard once it is saved.
+- **All of it is in `.airsteel/`**, beside the song. If it can't be written, the
+  studio says so once and goes on: undo works while it is open, and saving and
+  playing don't need it. How it is kept is in
+  [`0006-history.md`](../docs/decisions/0006-history.md).
 
 ## Notes with the mouse
 
@@ -80,8 +101,7 @@ and `test` in here too.
 - **A `~` goes away** when there is a rest after its note, since it would slide
   nowhere.
 - **The softer a note, the dimmer it is.**
-- In the notes, `ctrl-z` and `ctrl-shift-z` undo and redo in the code.
-  Some window managers keep `alt` and a drag for themselves; i3 only does so if
+- Some window managers keep `alt` and a drag for themselves; i3 only does so if
   `alt` is its `$mod`.
 
 ## Drums with the mouse
@@ -110,14 +130,16 @@ src/score.rs     # from the text to the notes: edits, places
 src/gesture.rs   # from the notes to the text: what each gesture writes
 src/notes.rs     # where each note goes, and which one is under the pointer
 src/syntax.rs    # the colours of the code
+src/typing.rs    # which keys are one action
 src/engine.rs    # airsteel-engine serve, on threads of its own
 src/studio.rs    # the window; its tests, in src/studio/, have one in memory only
+src/versions.rs  # the list of versions
 src/panel.rs     # draws the roll and the grid
 src/theme.rs     # colours and fonts
 src/measure.rs   # only with the feature `measure`
 ```
 
-The first six know nothing of a window, and have the tests.
+The first seven know nothing of a window, and have the tests.
 
 ## How it looks
 
@@ -185,6 +207,11 @@ Measured as in 0005, on the same laptop (1920x1080 at 144 Hz, i3, X11), with
   In the table it draws at every refresh, and that takes 40 to 50%.
 - Memory (PSS): about 100 MB, without the engine; the spike had 112.
 - Start: about 120 ms, with its files already in memory.
+- **The history costs nothing that shows.** The same build without it and with
+  it, two runs each, one after the other: dragging, painting and typing took as
+  long, 1.6 to 1.8 ms of work a frame, and at most 0.1% was late. A key took 6.0
+  and 6.4 ms without it, and 6.1 and 6.3 with it. Memory went from 142 and
+  146 MB to 148.
 
 ```sh
 cargo build --profile dist --features measure

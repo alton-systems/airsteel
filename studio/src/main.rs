@@ -14,6 +14,8 @@ mod session;
 mod studio;
 mod syntax;
 mod theme;
+mod typing;
+mod versions;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

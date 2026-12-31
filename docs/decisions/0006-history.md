@@ -22,8 +22,7 @@
 
 ## Part 1: undo, and versions at each save
 
-The crate `airsteel-history`. It depends on neither the engine nor the front, and
-the studio doesn't use it yet.
+The crate `airsteel-history`. It depends on neither the engine nor the front.
 
 ```
 song.airs
@@ -75,6 +74,21 @@ The survey's risk, tried first with 1000 versions of `examples/tamborzao.airs`:
   branch moves.
 - **A killed process leaves its lock on the branch**, and gix would then refuse
   every later version. Who holds the song's own lock clears it.
+
+## Part 2: the studio
+
+- **The editor's own undo isn't used.** It is only in memory and can't be read
+  from outside. The studio hears of `ctrl-z` before it does, and the log answers.
+- **One action** is a gesture, or what is typed in one go: up to a pause of two
+  seconds, as in ae, a new line, or the cursor going elsewhere.
+- **What plays is the file.** After a crash the text is what wasn't saved, and
+  the engine is still given what was.
+- **A save over a file that something else changed** keeps what it had: a
+  version from outside, and one undo gives it.
+- **The cursor isn't in the log**, so undo leaves it at the change, and not where
+  it was.
+- **Trouble is said once.** The studio asks a second after an action, and no more
+  once it has said it.
 
 ## Not known
 

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The studio works itself and says how long its frames took, as the spike of
 //! docs/decisions/0005-studio-stack.md did. What it does to the window is made
-//! inside the app: nothing goes through the desktop. It saves nothing.
+//! inside the app: nothing goes through the desktop. It saves nothing, but its
+//! actions go to the history, as anyone's do.
 
 use std::time::{Duration, SystemTime};
 

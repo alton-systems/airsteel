@@ -19,11 +19,14 @@ measure = ["gpui/profiler"]
 [dependencies]
 airsteel = { path = "../front" }
 airsteel-engine = { path = ".." }
+airsteel-history = { path = "../history" }
 futures = "0.3"
 # These two only move together: docs/decisions/0005-studio-stack.md.
 gpui = "=0.3.0"
 gpui-component = "=1.2.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "x11"] }
+# The hour, where the person is. gpui-component already brings it.
+jiff = "1.1"
 serde_json = "1.0.157"
 
 # A window that is only in memory, for the tests of gestures and their undo.

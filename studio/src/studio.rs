@@ -3,9 +3,11 @@
 
 use std::ops::Range;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use airsteel::{Error, Kind, Song};
 use airsteel_engine::play::folder_of;
+use airsteel_history::{Change, Found, History};
 use futures::StreamExt as _;
 use gpui::{
     AnyElement, Bounds, Context, Decorations, Entity, FocusHandle, Focusable as _, FontStyle,
@@ -13,8 +15,10 @@ use gpui::{
     ScrollEvent, SharedString, StyledText, UnderlineStyle, Window, actions, canvas, div, img,
     linear_color_stop, linear_gradient, point, prelude::*, px, size,
 };
+use gpui_component::Rope;
 use gpui_component::input::{
-    Editor, EditorState, InputEditsEvent, Redo, TextDecoration, TextDecorationCollection, Undo,
+    Editor, EditorState, InputEdit, InputEditsEvent, Redo, TextDecoration,
+    TextDecorationCollection, Undo,
 };
 
 use crate::engine::{Engine, Said};
@@ -25,6 +29,8 @@ use crate::score::{Edit, Read, is_rest, offset, word_at};
 use crate::session::Session;
 use crate::syntax::{Class, classes};
 use crate::theme::{self, colour, faint};
+use crate::typing::{Run, Shape};
+use crate::versions::Versions;
 
 const HEADER: f32 = 46.0;
 const STATUS: f32 = 28.0;
@@ -36,7 +42,15 @@ const LINE_BEFORE: usize = 50;
 
 actions!(
     studio,
-    [Save, PlayOrStop, ShowNotes, FullSize, Back, DeleteNote]
+    [
+        Save,
+        PlayOrStop,
+        ShowNotes,
+        ShowVersions,
+        FullSize,
+        Back,
+        DeleteNote
+    ]
 );
 
 /// Where the keys go to the notes, and not to the code.
@@ -48,6 +62,7 @@ pub fn keys() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-s", Save, None),
         KeyBinding::new("ctrl-space", PlayOrStop, None),
         KeyBinding::new("ctrl-r", ShowNotes, None),
+        KeyBinding::new("ctrl-shift-h", ShowVersions, None),
         KeyBinding::new("ctrl-shift-r", FullSize, None),
         KeyBinding::new("escape", Back, notes),
         KeyBinding::new("delete", DeleteNote, notes),
@@ -67,6 +82,15 @@ pub struct Studio {
     /// asked again.
     warned: bool,
     pub editor: Entity<EditorState>,
+    /// What there is to undo, and the versions. The editor has an undo of its
+    /// own, which nothing reaches.
+    pub(crate) history: History,
+    /// The typing that goes on, if it does.
+    run: Option<Run>,
+    /// Something about the history, until the next save.
+    news: Option<SharedString>,
+    watch: Watch,
+    pub(crate) versions: Versions,
     marks: Marks,
     cursor: usize,
     session: Session,
@@ -77,6 +101,16 @@ pub struct Studio {
     trouble: Option<(SharedString, Option<usize>)>,
     tempo: Option<f64>,
     pub notes: Notes,
+}
+
+/// Whether the history is being kept.
+#[derive(PartialEq)]
+enum Watch {
+    Idle,
+    /// Asking in a moment.
+    Asked,
+    /// It isn't, and that was said. Once is enough.
+    Told,
 }
 
 /// What is painted over the text. The first wins where two meet.
@@ -120,7 +154,7 @@ pub struct Notes {
     /// The trouble that shows is a gesture that can't be done.
     refused: bool,
     /// What a gesture did that one may not have meant, and the text it left.
-    said: Option<(SharedString, SharedString)>,
+    pub(crate) said: Option<(SharedString, SharedString)>,
     /// The note of a chord that was clicked: where the cursor went for it, and
     /// which of its word's it is.
     chosen: Option<(usize, usize)>,
@@ -141,6 +175,8 @@ struct Painting {
     from: (f32, f32),
     text: SharedString,
     edits: Edits,
+    /// It changed the text already: what comes is the same action.
+    wrote: bool,
 }
 
 struct Drag {
@@ -153,6 +189,7 @@ struct Drag {
     /// The text before it began, and what has been done to it.
     text: SharedString,
     edits: Edits,
+    wrote: bool,
     /// It stays as it was while the note moves, or the rows would run away
     /// from the pointer.
     layout: Layout,
@@ -168,11 +205,14 @@ enum Spot {
 
 impl Studio {
     pub fn new(path: PathBuf, text: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (history, found) = History::open(&path, &text);
+        // The file's, or what wasn't saved the last time.
+        let shown = history.text().to_owned();
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .line_number(true)
                 .soft_wrap(false)
-                .default_value(text.clone())
+                .default_value(shown.clone())
         });
         let marks = editor.update(cx, |editor, cx| Marks {
             playing: editor.create_decorations_collection(Vec::new(), cx),
@@ -189,7 +229,7 @@ impl Studio {
                         length: edit.new_end_byte - edit.start_byte,
                     });
                 }
-                this.typed(window, cx);
+                this.typed(event.edits(), window, cx);
             },
         )
         .detach();
@@ -198,6 +238,12 @@ impl Studio {
             let cursor = editor.read(cx).cursor();
             if cursor != this.cursor {
                 this.cursor = cursor;
+                // It moved, and not because of a letter that is still to come
+                // as an event: what is typed here is something else.
+                let left = this.run.as_ref().is_some_and(|run| run.cursor != cursor);
+                if left && *this.text(cx) == *this.history.text() {
+                    this.run = None;
+                }
                 this.point(cx);
             }
         })
@@ -212,9 +258,22 @@ impl Studio {
         let mut this = Self {
             path,
             saved: text.clone(),
-            unsaved: false,
+            unsaved: shown != text,
             warned: false,
             editor,
+            history,
+            run: None,
+            news: match found {
+                Found::Same => None,
+                Found::Unsaved => Some("not saved the last time: ctrl-s saves it"),
+                Found::Outside => Some("the file was changed outside: undo gives what it was"),
+                Found::OutsideOverUnsaved => {
+                    Some("the file was changed outside: undo gives what you hadn't saved")
+                }
+            }
+            .map(SharedString::from),
+            watch: Watch::Idle,
+            versions: Versions::default(),
             marks,
             cursor: 0,
             session: Session::default(),
@@ -240,9 +299,19 @@ impl Studio {
                 paint: None,
             },
         };
-        this.colour_text(&text, cx);
+        this.colour_text(&shown, cx);
         this.set_title(window);
-        this.read(text, true, window, cx);
+        this.read(text.clone(), true, window, cx);
+        if shown != text {
+            // The file is what plays, and the words of it are in this text.
+            let change = Change::between(&text, &shown);
+            this.edited(Edit {
+                at: change.at..change.at + change.removed.len(),
+                length: change.inserted.len(),
+            });
+            this.read(shown, false, window, cx);
+        }
+        this.tell(cx);
         this
     }
 
@@ -274,8 +343,18 @@ impl Studio {
         }
     }
 
-    fn typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The text changed: by the keyboard, or by what wrote it in the history
+    /// already.
+    fn typed(&mut self, edits: &[(InputEdit, Rope)], window: &mut Window, cx: &mut Context<Self>) {
         let text = self.text(cx);
+        if *text != *self.history.text() {
+            let now = cx.background_executor().now();
+            let shape = Shape::of(edits, self.history.text(), &text);
+            let goes_on = self.run.is_some_and(|run| run.goes_on(shape, now));
+            let cursor = self.editor.read(cx).cursor();
+            self.run = shape.map(|shape| Run { shape, cursor, now });
+            self.record(goes_on, cx);
+        }
         let unsaved = *text != *self.saved;
         self.warned = false;
         if self
@@ -321,8 +400,9 @@ impl Studio {
     fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.text(cx);
         // Another editor may have it open too.
-        let on_disk = std::fs::read_to_string(&self.path);
-        if on_disk.is_ok_and(|on_disk| on_disk != self.saved) && !self.warned {
+        let on_disk = std::fs::read_to_string(&self.path).ok();
+        let theirs = on_disk.filter(|on_disk| *on_disk != self.saved);
+        if theirs.is_some() && !self.warned {
             self.warned = true;
             let why = "not saved: the file has changed on disk. Save again to write over it";
             return self.fail(why, None, cx);
@@ -330,6 +410,15 @@ impl Studio {
         if let Err(e) = std::fs::write(&self.path, text.as_bytes()) {
             return self.fail(format!("not saved: {e}"), None, cx);
         }
+        if let Some(theirs) = theirs {
+            // It is written over, and still there: a version, and an undo away.
+            self.history.outside(&theirs);
+            self.history.act(&text);
+        }
+        self.history.saved();
+        self.news = None;
+        self.list_versions(window, cx);
+        self.ask(cx);
         self.saved = text.to_string();
         self.unsaved = false;
         self.warned = false;
@@ -343,12 +432,94 @@ impl Studio {
             return true;
         }
         self.warned = true;
-        self.fail(
-            "there are unsaved changes. Close again to lose them",
-            None,
-            cx,
-        );
+        let why = match self.history.trouble() {
+            None => "there are unsaved changes. Close again, and they are here the next time",
+            Some(_) => "there are unsaved changes. Close again to lose them",
+        };
+        self.fail(why, None, cx);
         false
+    }
+
+    // ---- the history ----
+
+    /// The text is another: a new action, or more of the last one.
+    fn record(&mut self, goes_on: bool, cx: &mut Context<Self>) {
+        let text = self.text(cx);
+        match goes_on {
+            true => self.history.go_on(&text),
+            false => self.history.act(&text),
+        }
+        self.ask(cx);
+    }
+
+    fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        self.replay(History::undo, window, cx);
+    }
+
+    fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        self.replay(History::redo, window, cx);
+    }
+
+    /// It hears of these keys before the editor does.
+    fn replay(
+        &mut self,
+        what: fn(&mut History) -> Option<Change>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let code = self.editor.focus_handle(cx);
+        if !code.is_focused(window) && !self.notes.focus.is_focused(window) {
+            // The field of the search, say, which has its own.
+            return;
+        }
+        cx.stop_propagation();
+        self.release(cx);
+        if let Some(change) = what(&mut self.history) {
+            self.change(change, window, cx);
+            self.ask(cx);
+        }
+    }
+
+    /// Makes in the editor a change that the history has already.
+    pub(crate) fn change(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
+        self.run = None;
+        let at = change.at..change.at + change.removed.len();
+        // After what came back; but on a word that changed, for the notes.
+        let cursor = match change.removed.is_empty() {
+            true => change.at + change.inserted.len(),
+            false => change.at,
+        };
+        self.editor.update(cx, |editor, cx| {
+            editor.replace_ranges([(at, change.inserted)], window, cx);
+            editor.set_selected_range(cursor..cursor, cx);
+        });
+        debug_assert_eq!(*self.text(cx), *self.history.text());
+        cx.notify();
+    }
+
+    /// Asks in a second whether the history could be written.
+    pub(crate) fn ask(&mut self, cx: &mut Context<Self>) {
+        if self.watch != Watch::Idle {
+            return;
+        }
+        self.watch = Watch::Asked;
+        cx.spawn(async move |this, cx| {
+            let timer = cx.background_executor().timer(Duration::from_secs(1));
+            timer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.watch = Watch::Idle;
+                this.tell(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn tell(&mut self, cx: &mut Context<Self>) {
+        if let Some(why) = self.history.trouble() {
+            self.watch = Watch::Told;
+            self.news = Some(format!("undo and versions are not being kept: {why}").into());
+            cx.notify();
+        }
     }
 
     /// Reads a score in the background: the file, if it was `saved`, or what
@@ -424,7 +595,12 @@ impl Studio {
         cx.notify();
     }
 
-    fn fail(&mut self, why: impl Into<SharedString>, at: Option<usize>, cx: &mut Context<Self>) {
+    pub(crate) fn fail(
+        &mut self,
+        why: impl Into<SharedString>,
+        at: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
         self.notes.refused = false;
         let text = self.text(cx);
         let mark = at.map(|at| {
@@ -547,6 +723,12 @@ impl Studio {
 
     pub fn full_size(&mut self, _: &FullSize, window: &mut Window, cx: &mut Context<Self>) {
         self.show(self.notes.open, !self.notes.full, window, cx);
+    }
+
+    pub(crate) fn leave_full_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.notes.full {
+            self.show(self.notes.open, false, window, cx);
+        }
     }
 
     fn back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
@@ -774,9 +956,8 @@ impl Studio {
                     from,
                     text,
                     edits: Edits::new(),
+                    wrote: false,
                 });
-                self.editor
-                    .update(cx, |editor, _| editor.begin_undo_group());
                 self.stroke(window, cx);
             }
             Err(why) => self.refuse(why, cx),
@@ -793,12 +974,18 @@ impl Studio {
         painting.edits = outcome.edits;
         let replaced = painting.paint.replaced();
         let at = outcome.at.start;
+        let writes = !edits.is_empty();
+        let goes_on = painting.wrote;
+        painting.wrote |= writes;
         self.editor.update(cx, |editor, cx| {
-            if !edits.is_empty() {
+            if writes {
                 editor.replace_ranges(edits, window, cx);
             }
             editor.set_selected_range(at..at, cx);
         });
+        if writes {
+            self.record(goes_on, cx);
+        }
         let left = self.text(cx);
         self.notes.said = replaced.map(|said| (said.into(), left));
         cx.notify();
@@ -854,11 +1041,9 @@ impl Studio {
             by: Motion::default(),
             text: self.text(cx),
             edits: Edits::new(),
+            wrote: false,
             layout,
         });
-        // However far it is dragged, one undo takes it back.
-        self.editor
-            .update(cx, |editor, _| editor.begin_undo_group());
     }
 
     /// Writes a note where there is a rest, or where another starts, as a
@@ -962,13 +1147,10 @@ impl Studio {
     /// Changes the text, for one undo, and puts the cursor on the word.
     fn write(&mut self, outcome: Outcome, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.update(cx, |editor, cx| {
-            if !outcome.edits.is_empty() {
-                editor.begin_undo_group();
-                editor.replace_ranges(outcome.edits, window, cx);
-                editor.end_undo_group();
-            }
+            editor.replace_ranges(outcome.edits, window, cx);
             editor.set_selected_range(outcome.at.start..outcome.at.start, cx);
         });
+        self.record(false, cx);
         cx.notify();
     }
 
@@ -1020,6 +1202,9 @@ impl Studio {
         let edits = between(&drag.text, &drag.edits, &outcome.edits);
         drag.edits = outcome.edits;
         let pitch = drag.pitch;
+        // However far it is dragged, one undo takes it back.
+        let goes_on = drag.wrote;
+        drag.wrote |= !edits.is_empty();
         if stuck {
             self.refuse(
                 "what comes after can't move: its string has no rest at the end",
@@ -1035,6 +1220,7 @@ impl Studio {
             editor.replace_ranges(edits, window, cx);
             editor.set_selected_range(at..at, cx);
         });
+        self.record(goes_on, cx);
     }
 
     /// The stroke goes on, over all that is between.
@@ -1063,27 +1249,13 @@ impl Studio {
         }
     }
 
-    fn release(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn release(&mut self, cx: &mut Context<Self>) {
         let held = self.notes.held();
         self.notes.drag = None;
         self.notes.paint = None;
         if held {
-            self.editor.update(cx, |editor, _| editor.end_undo_group());
             cx.notify();
         }
-    }
-
-    /// The code has what there is to undo.
-    fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
-        self.release(cx);
-        let code = self.editor.focus_handle(cx);
-        code.dispatch_action(&Undo, window, cx);
-    }
-
-    fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
-        self.release(cx);
-        let code = self.editor.focus_handle(cx);
-        code.dispatch_action(&Redo, window, cx);
     }
 
     fn scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1288,7 +1460,7 @@ impl Studio {
             )
     }
 
-    fn code(&self) -> impl IntoElement {
+    fn code(&self, cx: &mut Context<Self>) -> impl IntoElement {
         // The glow is behind the text: the editor has no such thing.
         let editor = self.editor.clone();
         let sounding = self.session.lights().into_iter().filter(|word| word.sounds);
@@ -1321,6 +1493,7 @@ impl Studio {
                     .text_size(px(14.0))
                     .line_height(px(23.0)),
             )
+            .children(self.versions(cx))
     }
 
     /// What the notes are in: the keys go to them when it has the focus.
@@ -1331,8 +1504,6 @@ impl Studio {
             .track_focus(&self.notes.focus)
             .on_action(cx.listener(Self::back))
             .on_action(cx.listener(Self::delete_note))
-            .on_action(cx.listener(Self::undo))
-            .on_action(cx.listener(Self::redo))
     }
 
     /// The line of the code that the cursor is on, to be seen while a note
@@ -1537,12 +1708,18 @@ impl Studio {
             None if let Some((said, _)) = &self.notes.said => {
                 line.child(div().flex_1().min_w(px(0.0)).truncate().child(said.clone()))
             }
+            None if let Some(news) = &self.news => {
+                line.child(div().flex_1().min_w(px(0.0)).truncate().child(news.clone()))
+            }
             None => line.child(div().flex_1().child(match self.xruns {
                 0 => String::new(),
                 1 => "the sound was late once".into(),
                 times => format!("the sound was late {times} times"),
             })),
         };
+        // In a narrow window, what is said matters more than the keys.
+        let says = self.trouble.is_some() || self.notes.said.is_some() || self.news.is_some();
+        let brief = says && window.viewport_size().width < px(1100.0);
         let key = |key: &'static str, what: &'static str| {
             let key = div()
                 .font_family(theme::CODE)
@@ -1560,12 +1737,14 @@ impl Studio {
         ))
         .child(key("ctrl-s", "save"))
         .map(|line| match self.notes.full {
+            _ if brief => line,
             true => line
                 .child(key("ctrl/shift-scroll", "zoom"))
                 .child(key("esc", "back")),
             false => line
                 .child(key("ctrl-r", "notes"))
-                .child(key("ctrl-shift-r", "full size")),
+                .child(key("ctrl-shift-r", "full size"))
+                .child(key("ctrl-shift-h", "versions")),
         })
     }
 }
@@ -1617,13 +1796,16 @@ impl Render for Studio {
             .on_action(cx.listener(Self::play_or_stop))
             .on_action(cx.listener(Self::show_notes))
             .on_action(cx.listener(Self::full_size))
+            .on_action(cx.listener(Self::show_versions))
+            .capture_action(cx.listener(Self::undo))
+            .capture_action(cx.listener(Self::redo))
             .on_mouse_move(cx.listener(Self::drag))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.release(cx)),
             )
             .child(self.header(window, cx))
-            .child(self.code())
+            .child(self.code(cx))
             .when(open && !full, |studio| {
                 studio.child(self.keyed(cx).child(self.notes(window, cx)))
             })
