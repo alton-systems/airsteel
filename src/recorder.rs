@@ -190,6 +190,10 @@ pub struct Recorder {
     /// The frame it starts with.
     kept_from: u64,
     take: Option<Take>,
+    /// The loudest sample that came in since somebody asked.
+    loudest: f32,
+    /// What there is to tell of a take that has ended.
+    wave: Vec<f32>,
 }
 
 enum Take {
@@ -210,6 +214,11 @@ struct Running {
     ends: u64,
     written: u64,
     peak: f32,
+    /// The frames in a hundredth of a second, the loudest of this one, and
+    /// those before it that nobody has asked for.
+    each: u64,
+    now: f32,
+    wave: Vec<f32>,
     file: Option<PathBuf>,
     writer: Writer,
 }
@@ -233,6 +242,8 @@ impl Recorder {
             kept: VecDeque::new(),
             kept_from: 0,
             take: None,
+            loudest: 0.0,
+            wave: Vec::new(),
         }
     }
 
@@ -285,7 +296,12 @@ impl Recorder {
         }
         let ready = self.heard.samples.slots();
         if let Ok(chunk) = self.heard.samples.read_chunk(ready) {
-            self.kept.extend(chunk);
+            for sample in chunk {
+                if sample.is_finite() {
+                    self.loudest = self.loudest.max(sample.abs().min(1.0));
+                }
+                self.kept.push_back(sample);
+            }
         }
         let mut told = Vec::new();
         for mark in marks {
@@ -297,6 +313,16 @@ impl Recorder {
         }
         told.extend(self.write());
         told
+    }
+
+    /// Since the last time: the loudest sample that came in, and of a take, the
+    /// loudest of each hundredth of a second of it.
+    pub fn level(&mut self) -> (f32, Vec<f32>) {
+        let mut wave = std::mem::take(&mut self.wave);
+        if let Some(Take::Running(running)) = &mut self.take {
+            wave.append(&mut running.wave);
+        }
+        (std::mem::take(&mut self.loudest), wave)
     }
 
     /// The nanoseconds from the score's frame 0, as heard, to the input's.
@@ -334,6 +360,9 @@ impl Recorder {
             ends: 0,
             written: 0,
             peak: 0.0,
+            each: u64::from(self.sample_rate / 100).max(1),
+            now: 0.0,
+            wave: Vec::new(),
             file: file.clone(),
             writer,
         })));
@@ -370,9 +399,10 @@ impl Recorder {
             return None;
         }
         let apart = self.apart();
-        let Take::Running(running) = self.take.take()? else {
+        let Take::Running(mut running) = self.take.take()? else {
             return None;
         };
+        self.wave.append(&mut running.wave);
         let slip = apart.map_or(0, |apart| apart - running.apart);
         let taken = failed.and_then(|()| running.finish(slip as f64 / 1e6));
         Some(taken.map_or_else(Told::Failed, Told::Taken))
@@ -420,7 +450,7 @@ impl Running {
     fn frame(&mut self, frame: &[f32]) -> Result<(), String> {
         for sample in frame {
             let sample = if sample.is_finite() { *sample } else { 0.0 };
-            self.peak = self.peak.max(sample.abs().min(1.0));
+            self.now = self.now.max(sample.abs().min(1.0));
             match &mut self.writer {
                 Writer::Memory(samples) => samples.push(sample),
                 Writer::File(file) => {
@@ -432,6 +462,10 @@ impl Running {
             }
         }
         self.written += 1;
+        self.peak = self.peak.max(self.now);
+        if self.written.is_multiple_of(self.each) {
+            self.wave.push(std::mem::take(&mut self.now));
+        }
         // The header too, once a second or so: after a crash there is a take.
         if self.written.is_multiple_of(1 << 16)
             && let Writer::File(file) = &mut self.writer

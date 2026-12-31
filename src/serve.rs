@@ -42,7 +42,12 @@ struct Armed {
     waits: Option<(Reply, Instant)>,
     /// It is gone, and so is this once the take it was in has ended.
     lost: bool,
+    /// When its level was last told, if somebody wants to know.
+    levels: Option<Instant>,
 }
+
+/// So long between one [`Reply::Level`] and the next.
+const LEVELS: Duration = Duration::from_millis(30);
 
 /// An input that brings nothing for so long won't.
 const NOT_READY: Duration = Duration::from_secs(5);
@@ -112,13 +117,19 @@ impl Session {
                     channels: input.channels,
                     default: input.default,
                     latency_ms,
+                    volume: input.volume,
+                    muted: input.muted,
                 });
                 self.replies.push(Reply::Inputs {
                     inputs: inputs.collect(),
                 });
                 Ok(())
             }
-            Request::Arm { input, channels } => self.arm(input.as_deref(), channels),
+            Request::Arm {
+                input,
+                channels,
+                levels,
+            } => self.arm(input.as_deref(), channels, levels),
             Request::Disarm if self.has_take() => Err(TAKING.into()),
             Request::Disarm => {
                 self.armed = None;
@@ -161,8 +172,14 @@ impl Session {
         self.controller.stop().map_err(|e| e.to_string())
     }
 
-    /// Opens an input. [`Reply::Armed`] comes when it is ready.
-    pub fn arm(&mut self, input: Option<&str>, channels: Channels) -> Result<(), String> {
+    /// Opens an input. [`Reply::Armed`] comes when it is ready, and with
+    /// `levels`, a [`Reply::Level`] many times a second from now on.
+    pub fn arm(
+        &mut self,
+        input: Option<&str>,
+        channels: Channels,
+        levels: bool,
+    ) -> Result<(), String> {
         if self.has_take() {
             return Err(TAKING.into());
         }
@@ -178,6 +195,7 @@ impl Session {
             listening: open.listening,
             waits: Some((reply, Instant::now())),
             lost: false,
+            levels: levels.then(Instant::now),
         });
         Ok(())
     }
@@ -249,7 +267,23 @@ impl Session {
 
 const TAKING: &str = "a take is being recorded: stop it first";
 
+const NO_TAKE: Reply = Reply::Take {
+    file: None,
+    seconds: 0.0,
+    peak: 0.0,
+    slip_ms: 0.0,
+};
+
 impl Armed {
+    fn level(&mut self, replies: &mut Vec<Reply>) {
+        // Taken even if nobody asked, so that it doesn't pile up.
+        let (peak, take) = self.recorder.level();
+        if let Some(last) = &mut self.levels {
+            *last = Instant::now();
+            replies.push(Reply::Level { peak, take });
+        }
+    }
+
     /// Whether the music has to stop.
     fn poll(&mut self, marks: Vec<Mark>, sample_rate: u32, replies: &mut Vec<Reply>) -> bool {
         let mut stop = false;
@@ -261,8 +295,12 @@ impl Armed {
             stop |= fault.fatal && self.recorder.has_take();
         }
         for told in self.recorder.poll(marks) {
+            if matches!(told, Told::Taken(_)) {
+                // The end of its wave comes before it.
+                self.level(replies);
+            }
             let path = |file: Option<PathBuf>| file.map(|f| f.to_string_lossy().into_owned());
-            replies.push(match told {
+            let reply = match told {
                 Told::Started(file) => Reply::Recording {
                     file: path(file).unwrap_or_default(),
                 },
@@ -272,17 +310,17 @@ impl Armed {
                     peak: taken.peak,
                     slip_ms: (taken.slip_ms * 10.0).round() / 10.0,
                 },
-                Told::Cancelled => Reply::Take {
-                    file: None,
-                    seconds: 0.0,
-                    peak: 0.0,
-                    slip_ms: 0.0,
-                },
+                Told::Cancelled => NO_TAKE,
                 Told::Failed(message) => {
                     stop = true;
-                    Reply::Error { message }
+                    replies.push(Reply::Error { message });
+                    NO_TAKE
                 }
-            });
+            };
+            replies.push(reply);
+        }
+        if self.levels.is_none_or(|last| last.elapsed() >= LEVELS) {
+            self.level(replies);
         }
         if let Some((reply, since)) = self.waits.take() {
             if self.recorder.is_ready() {

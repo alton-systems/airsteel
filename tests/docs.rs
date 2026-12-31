@@ -94,7 +94,7 @@ fn the_messages_in_the_docs_are_good() {
     let [requests, replies] = docs[..] else {
         panic!("requests and replies in docs/protocol.md")
     };
-    assert_eq!(requests.lines().count(), 13);
+    assert_eq!(requests.lines().count(), 14);
     for line in requests.lines() {
         Request::parse(line).unwrap();
     }
@@ -126,12 +126,18 @@ fn the_messages_in_the_docs_are_good() {
                 channels: 2,
                 default: true,
                 latency_ms: Some(3.2),
+                volume: Some(100),
+                muted: Some(false),
             }],
         },
         Reply::Armed {
             input: "alsa_input.usb-interface.analog-stereo".into(),
             channels: vec![1],
             latency_ms: Some(3.2),
+        },
+        Reply::Level {
+            peak: 0.25,
+            take: vec![0.25, 0.125, 0.0625],
         },
         Reply::Recording {
             file: "./gravacoes/teste-1.wav".into(),

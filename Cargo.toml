@@ -22,9 +22,13 @@ exclude = ["studio"]
 audio_thread_priority = { version = "0.38.0", default-features = false }
 # "pulseaudio" is for the inputs alone: src/input.rs.
 cpal = { version = "0.18.2", features = ["pulseaudio"] }
+# To wait for what `pulseaudio` answers, as cpal does.
+futures = { version = "0.3", default-features = false, features = ["executor"] }
 fundsp = { version = "0.23.0", default-features = false, features = ["std"] }
 hound = "3.5.1"
 notify = "9.0.1"
+# What cpal's side of it is made with. It doesn't tell the volume: src/input.rs.
+pulseaudio = "0.3"
 rtrb = "0.4.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
