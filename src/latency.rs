@@ -141,7 +141,7 @@ pub fn measure(take: &[f32], sample_rate: u32) -> Result<f64, String> {
                 })
                 .enumerate()
                 .max_by(|a, b| a.1.total_cmp(&b.1))?;
-            (alike >= ALIKE).then(|| (at as f64 - early as f64) / rate * 1e3)
+            (alike >= ALIKE).then_some((at as f64 - early as f64) / rate * 1e3)
         })
         .collect();
     found.sort_by(f64::total_cmp);
